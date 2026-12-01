@@ -315,11 +315,20 @@ const TidyBot = (() => {
 
   function fromPlaytest(game) {
     const bit = uid => 1n << BigInt(uid);
-    return new Board(game.items.map(item => item.group), game.level.boxes, game.items.map((_, uid) => {
+    const board = new Board(game.items.map(item => item.group), game.level.boxes, game.items.map((_, uid) => {
       const {all: samples, covers, pairs} = game.coverData(uid);
       return {samples, covers: covers.map(({j: uid, bits, ratio}) => ({uid, bits, ratio})),
         pairs: pairs ? new Map(pairs.map(pair => [bit(pair.a) | bit(pair.b), pair.ratio])) : undefined};
     }), {strict: game.level.rule === 'strict'});
+    if(game.moves){
+      let remaining=0n;
+      for(const uid of game.room)remaining|=bit(uid);
+      let free=0n;
+      for(const uid of game.room)if(!board.blocked(uid,remaining))free|=bit(uid);
+      Object.assign(board.initial,{remaining,free,boxes:game.boxes.map(box=>[box.index,box.count]),
+        next:game.next, tray:game.tray.map(uid=>game.items[uid].group),peak:game.peak});
+    }
+    return board;
   }
 
   return {Board, fromPlaytest};

@@ -30,9 +30,10 @@ let fileTargets={},batchFileTargets=[],fileSaveBusy=false;
 const jsonFileType={description:'JSON level',accept:{'application/json':['.json']}};
 let botJob=null,botReplay=null,editorSolveJob=null,botStall=null;
 let playHover=null;
+let editingPlaytest=null;
 let showHitArea=false,hitProbe=null,legacyHitActive=false;
 let playMotion=null;
-let hintEnabled=true,hintTimer=null,hintItem=null;
+let hintEnabled=true,hintTimer=null,hintItem=null,boxHint=null;
 let boxPreviewLevel=null,selectedBox=null;
 let view={zoom:1,dx:0,dy:0}, dims={w:0,h:0,s:1,cx:0,cy:0},savedTimer,frame=0,busyImport=false;
 const images=new Map(),masks=new Map();
@@ -73,7 +74,7 @@ function openLevel(doc,position=-1,targets={},persist=true){
   fileTargets=position<0?targets:(batchFileTargets[position]??={});
   hitProbe=null;legacyHitActive=false;
   level=doc;batchPos=position;selection=new Set();pending=null;paletteGesture=null;ghost=null;game=null;history=[];future=[];drag=null;flash=null;view={zoom:1,dx:0,dy:0};
-  botReplay=null;botStall=null;selectedBox=null;
+  editingPlaytest=null;clearBotReplay();botStall=null;selectedBox=null;
   templateDrawing=null;scatterGroups.clear();
   $('title').value=level.name;warmMasks();render();if(persist)saveSoon();
 }
@@ -95,7 +96,11 @@ function canEdit(){
 function stash(before){history.push(before);if(history.length>75)history.shift();future=[]}
 function rewind(back){
   if(!canEdit()||drag)return;const src=back?history:future,dest=back?future:history;if(!src.length)return;
+  if(editingPlaytest&&!canContinuePlaytest(src.at(-1).level)){
+    say('Mốc hoàn tác này thay đổi đồ đã dọn hoặc hộp đã mở.');return;
+  }
   dest.push(snapshot());({level,selection}=src.pop());$('title').value=level.name;
+  if(editingPlaytest)selection=new Set([...selection].filter(uid=>!editingPlaytest.pickedGroups.has(uid)));
   templateDrawing=null;warmMasks();render();saveSoon();
 }
 function setSelection(ids){
@@ -126,7 +131,9 @@ function selectItem(uid,multi){
 }
 const chosen=()=>level.items.filter(i=>selection.has(i.uid));
 const item=()=>selection.size===1?level?.items.find(i=>selection.has(i.uid)):null;
-const drawOrder=()=>editorOrder??(editorOrder=sorted(level.items));
+const editorItems=()=>editingPlaytest?level.items.filter(it=>!editingPlaytest.pickedGroups.has(it.uid)):level.items;
+const drawOrder=()=>editorOrder??(editorOrder=sorted(editorItems()));
+const lockedBoxCount=()=>editingPlaytest?.board.moves?editingPlaytest.board.next:0;
 function syncBatch(){if(!variantPreview&&batch&&batchPos>=0)batch.levels[batchPos]=level;}
 function newItemId(){
   let id;
@@ -390,6 +397,7 @@ function describeDifficulty({baseline,measured}){
   return `Điểm khó theo bot ${baseline.score} → ${measured.score}/100 · Bot thắng ${baseline.won}/${baseline.trials} → ${measured.won}/${measured.trials} · Đỉnh khay trung bình ${baseline.meanPeak} → ${measured.meanPeak}/5.`;
 }
 function showVariantBoard(doc){
+  editingPlaytest=null;
   level=doc;selection=new Set();pending=null;paletteGesture=null;ghost=null;layerView=null;selectedBox=null;
   $('title').value=doc.name;warmMasks();render();
 }
@@ -438,7 +446,8 @@ function finishVariantPreview(save){
   const preview=variantPreview;
   if(!preview||playingLoad||generationBusy||drag)return;
   const {draft}=preview;
-  clearHint();game=null;botReplay=null;flash=null;paletteGesture=null;
+  clearHint();game=null;clearBotReplay();flash=null;paletteGesture=null;
+  editingPlaytest=null;
   variantPreview=null;
   ({level,selection,selectedBox,pending,ghost,templateDrawing,view,history,future,marqueeMode,inspector}=preview.editor);
   setMarquee(marqueeMode);
@@ -909,7 +918,7 @@ function positionInTargetStack(item,target){
 }
 function reorderLayerRow(sourceUid,targetUid,above){
   if(!canEdit()||drag||sourceUid===targetUid)return;
-  const layers=layerView??stackLayers(level.items,masks);
+  const layers=layerView??stackLayers(editorItems(),masks);
   const source=layers.get(sourceUid),target=layers.get(targetUid);
   if(!source||!target)return;
   const sameStack=source.stack===target.stack;
@@ -967,7 +976,7 @@ function bindLayerDrag(){
 
 function renderPanel(){
   if(!level)return;
-  const it=item();$('summary').textContent=`${level.items.length} món · ${level.boxes.length} hộp`;
+  const it=item(),items=editorItems();$('summary').textContent=`${items.length} món · ${level.boxes.length} hộp`;
   const reference=level.reference,info=$('referenceInfo');
   info.hidden=reference?.source!=='tidy57';
   if(!info.hidden)info.textContent=`Tidy Room 57 · ${['Normal','Hard','Super Hard'][reference.difficulty]} · ${reference.timeLimit}s gốc`;
@@ -978,7 +987,7 @@ function renderPanel(){
     $('redrawInfo').textContent=`${redrawCount}/${level.items.length} món dùng ảnh vẽ lại`+
       (unchanged?` · ${unchanged} món dùng ảnh gốc`:'');
   }
-  $('fitAll').disabled=!level.items.length||!!game;
+  $('fitAll').disabled=!items.length||!!game;
   for(const tab of inspectorTabs){
     const active=inspector===tab;
     $(`${tab}Panel`).hidden=!active;
@@ -988,7 +997,7 @@ function renderPanel(){
   if(inspector==='generate'){renderGenerator();return;}
   if(inspector==='json'){renderJson();return;}
   if(inspector==='layer'){
-    const layers=layerView??(layerView=stackLayers(level.items,masks));
+    const layers=layerView??(layerView=stackLayers(items,masks));
     const depth=Math.max(-1,...Array.from(layers.values(),entry=>entry.depth));
     $('stackDepth').textContent=depth<0?'':`Sâu nhất ${depth+1} lớp`;
     $('selectionEmpty').hidden=!!selection.size;$('itemFields').hidden=!it;$('itemFields').disabled=!canEdit();
@@ -1010,17 +1019,18 @@ function renderPanel(){
   }else{
     $('rule').value=level.rule;$('rule').disabled=!!game;
     const orders=$('orders');orders.replaceChildren();
+    const locked=lockedBoxCount();
     level.boxes.forEach((o,i)=>{
-      const row=create('div',undefined,'sort-row'), count=create('input');count.type='number';count.min='1';count.max='3000';count.value=o.count;count.disabled=!!game;
+      const row=create('div',undefined,'sort-row'), count=create('input');count.type='number';count.min='1';count.max='3000';count.value=o.count;count.disabled=!!game||i<locked;
       row.dataset.boxIndex=i;
-      row.draggable=!!canEdit()&&level.boxes.length>1;
+      row.draggable=!!canEdit()&&i>=locked&&level.boxes.length-locked>1;
       count.setAttribute('aria-label',`Sức chứa hộp ${i+1}`);count.onchange=()=>{const n=Math.max(1,Math.min(3000,Math.round(+count.value||1)));patch(()=>o.count=n);count.value=n;};
       const actions=create('div',undefined,'sort-actions'),up=btn('↑',()=>moveBox(i,-1),'Đưa hộp lên'),down=btn('↓',()=>moveBox(i,1),'Đưa hộp xuống'),del=btn('×',()=>patch(()=>level.boxes.splice(i,1)),'Bỏ hộp');
-      up.disabled=!!game||i===0;down.disabled=!!game||i===level.boxes.length-1;del.disabled=!!game;actions.append(up,down,del);
+      up.disabled=!!game||i<=locked;down.disabled=!!game||i<locked||i===level.boxes.length-1;del.disabled=!!game||i<locked;actions.append(up,down,del);
       row.append(create('small',`⠿ ${i+1}`,'box-drag-grip'),create('span',o.label),count,actions);orders.append(row);
     });
     groupSelect($('groupOrder'),level.items[0]?.group,true,true);$('groupOrder').disabled=$('addBox').disabled=!!game;
-    $('fillBoxes').disabled=$('maxBox').disabled=$('boxDifficulty').disabled=!!game||generationBusy;
+    $('fillBoxes').disabled=$('maxBox').disabled=$('boxDifficulty').disabled=!!game||generationBusy||locked>0;
     const report=check(level);$('validation').classList.toggle('invalid',!report.ok);
     $('validation').textContent=report.ok?'Đủ chỗ cho từng nhóm. Có thể chơi thử hoặc xuất Unity.':!level.items.length?'Đặt đồ trước, sau đó tạo hộp.':report.deltas.map(x=>`${label(x.group)}: ${x.have} đồ / ${x.want} chỗ`).join(' · ');
   }
@@ -1058,22 +1068,30 @@ function render(){
   const editable=!!canEdit();
   $('title').disabled=!editable;
   $('marqueeSelect').disabled=!editable;
-  $('editorMode').textContent=game?'02 / PLAYTEST':variantPreview?(editable?'02 / CHỈNH BẢN NHÁP':'02 / XEM TRƯỚC'):'02 / XẾP LEVEL';
+  $('editorMode').textContent=game?'02 / PLAYTEST':editingPlaytest?'02 / CHỈNH LEVEL PLAYTEST':variantPreview?(editable?'02 / CHỈNH BẢN NHÁP':'02 / XEM TRƯỚC'):'02 / XẾP LEVEL';
   $('play').textContent=game?'■ Dừng test':'▶ Playtest';
   $('undo').disabled=!editable||!history.length;$('redo').disabled=!editable||!future.length;
-  $('playbar').hidden=!game;$('grid').hidden=!!game;$('toggleBoxes').hidden=!!game;
+  $('playbar').hidden=!game&&!editingPlaytest;
+  $('playControls').hidden=!game;$('playEditControls').hidden=!editingPlaytest;
+  $('editPlay').disabled=!!variantPreview?.showOriginal;
+  $('grid').hidden=!!game;$('toggleBoxes').hidden=!!game;
   $('editHelp').hidden=!!game;
   for(const k of ['new','library','openLevelFile'])$(k).disabled=!editable||!!variantPreview;
   renderFileButtons();
   document.querySelector('.assets').inert=!!variantPreview&&!editable;
   for(const tab of ['layer','box'])$(`${tab}Panel`).inert=!!variantPreview&&!editable;
-  $('generatePanel').inert=!!variantPreview;
+  $('generateTab').disabled=!!editingPlaytest;
+  $('generatePanel').inert=!!variantPreview||!!editingPlaytest;
   renderVariantPreview();
   renderSolveControls();
   renderPlacement();
   renderBoxBalance();
   if(!game){clearPlayMotion();$('finish').hidden=true;}
-  syncBatch();renderBatch();renderPanel();if(game)renderPlay();else renderBoxPreview();schedule();
+  syncBatch();renderBatch();renderPanel();
+  if(game)renderPlay();
+  else if(editingPlaytest)renderPlayHud(editingPlaytest.board,editingPlaytest.board);
+  else renderBoxPreview();
+  schedule();
 }
 function canStepSelection(order,offset){
   return order.some((it,i)=>selection.has(it.uid)&&order[i+offset]&&!selection.has(order[i+offset].uid));
@@ -1096,17 +1114,18 @@ function arrange(offset){
     patch(()=>rearranged.forEach((it,i)=>{it.layer=slots[i];}));
     return;
   }
-  const layers=layerView??stackLayers(level.items,masks);
+  const layers=layerView??stackLayers(editorItems(),masks);
   const {above,below}=layers.get(it.uid);
   const neighbor=offset>0?above:below;
   if(!neighbor)return;
-  const order=sorted(level.items).filter(other=>other!==it);
+  const order=drawOrder().filter(other=>other!==it);
   order.splice(order.indexOf(neighbor)+(offset>0?1:0),0,it);
-  patch(()=>order.forEach((other,index)=>{other.layer=index;}));
+  const slots=drawOrder().map(other=>other.layer);
+  patch(()=>order.forEach((other,index)=>{other.layer=editingPlaytest?slots[index]:index;}));
 }
 function moveBox(from,offset){
   const to=from+offset;
-  if(!offset||from<0||from>=level.boxes.length||to<0||to>=level.boxes.length)return;
+  if(!offset||from<lockedBoxCount()||from>=level.boxes.length||to<lockedBoxCount()||to>=level.boxes.length)return;
   patch(()=>{const [box]=level.boxes.splice(from,1);level.boxes.splice(to,0,box);});
 }
 function bindBoxDrag(list,horizontal){
@@ -1311,11 +1330,12 @@ function drawHitAreas(items){
   const targets=!game&&selection.size?selection:new Set(hitProbe?[hitProbe]:[]);
   if(!showHitArea||!targets.size)return;
   const source=game?game.source:legacyHitActive?legacyHitGeometry(level):TidyGame.sourceGeometry(level);
+  const sourceIndices=editingPlaytest&&source?new Map(sorted(level.items).map((it,index)=>[it.uid,index])):null;
   for(const [index,item] of items.entries()){
     if(!targets.has(item.uid)||game&&!game.room.has(index))continue;
     const it=drag?.projects?.get(item.uid)??item;
     const mask=masks.get(it.asset);
-    const poly=!drag?.projects?.has(item.uid)&&source?.[index]?.poly;
+    const poly=!drag?.projects?.has(item.uid)&&source?.[sourceIndices?.get(item.uid)??index]?.poly;
     const {s}=dims,w=it.width*s,h=it.height*s;
     ctx.save();ctx.translate(...screen(it.x,it.y));ctx.rotate(-it.angle*Math.PI/180);ctx.scale(it.scaleX,it.scaleY);
     ctx.fillStyle='#41e5ef88';
@@ -1366,12 +1386,18 @@ function draw(){
   const items=game?game.items:drawOrder();
   const queued=game&&playMotion?.game===game?new Set(playMotion.queue.filter(effect=>
     (effect.kind==='box'||effect.kind==='tray')&&effect.fromTray===undefined).map(effect=>effect.j)):null;
+  const hintNow=performance.now();
+  const activeBoxHint=game?.state==='playing'&&boxHint;
+  const boxPulse=activeBoxHint?.pulse ? .5+.5*Math.cos((hintNow-activeBoxHint.at)*2*Math.PI/550) : 1;
   items.forEach((original,j)=>{
     const it=drag?.projects?.get(original.uid)??original;
     if(game&&!game.room.has(j)&&!queued?.has(j))return;let [px,py]=screen(it.x,it.y);
     if(flash?.uid===it.uid){const age=performance.now()-flash.at;if(age<280){px+=Math.sin(age/13)*4;schedule()}else flash=null;}
     const img=getImage(it.asset);ctx.save();ctx.translate(px,py);ctx.rotate(-it.angle*Math.PI/180);
-    const hintScale=game&&game.state==='playing'&&hintItem===j?1+.08*(.5+.5*Math.sin(performance.now()/250)):1;
+    const boxMatch=activeBoxHint&&activeBoxHint.group===it.group&&game.room.has(j);
+    const autoHint=game?.state==='playing'&&hintItem===j;
+    const hintPulse=boxMatch ? boxPulse : autoHint ? .5+.5*Math.sin(hintNow/250) : 0;
+    const hintScale=1+.08*hintPulse;
     ctx.scale(it.scaleX*hintScale,it.scaleY*hintScale);
     const iw=it.width*s,ih=it.height*s;
     const highlight=!game&&showBoxes&&selectedBox;
@@ -1380,11 +1406,12 @@ function draw(){
       ctx.shadowColor='#fff29b';ctx.shadowBlur=11;
     }
     if(templateDrawing)ctx.globalAlpha=.20;
-    if(game&&game.state==='playing'&&hintItem===j){
-      ctx.shadowColor='#fff46a';ctx.shadowBlur=18+6*Math.sin(performance.now()/250);schedule();
+    if(boxMatch||autoHint){
+      ctx.shadowColor='#fff46a';ctx.shadowBlur=boxMatch?24*hintPulse:12+12*hintPulse;
+      if(autoHint||activeBoxHint.pulse)schedule();
     }
     const hover=game&&playHover?.game===game&&playHover.index===j&&game.canPick(j);
-    if(hover&&hintItem!==j){ctx.shadowColor='#fff9bb';ctx.shadowBlur=12;}
+    if(hover&&!boxMatch&&!autoHint){ctx.shadowColor='#fff9bb';ctx.shadowBlur=12;}
     if(img.complete&&img.naturalWidth){
       ctx.drawImage(img,-iw/2,-ih/2,iw,ih);
       if(hover){ctx.shadowBlur=0;ctx.globalCompositeOperation='screen';ctx.globalAlpha=.20;ctx.drawImage(img,-iw/2,-ih/2,iw,ih);}
@@ -1567,7 +1594,7 @@ function marqueeSelection(g){
   const next=new Set(g.base);
   const [ax,ay]=world(g.sx,g.sy),[bx,by]=world(g.ex,g.ey);
   const left=Math.min(ax,bx),right=Math.max(ax,bx),bottom=Math.min(ay,by),top=Math.max(ay,by);
-  for(const it of level.items){
+  for(const it of editorItems()){
     if(it.x<left||it.x>right||it.y<bottom||it.y>top)continue;
     if(g.toggle&&next.has(it.uid))next.delete(it.uid);else next.add(it.uid);
   }
@@ -1620,21 +1647,48 @@ canvas.addEventListener('wheel',e=>{
 },{passive:false});
 new ResizeObserver(schedule).observe($('viewport'));
 
+function leavePlay(edit=false){
+  if(playingLoad||generationBusy||drag||edit&&(!game||variantPreview?.showOriginal))return;
+  editingPlaytest=edit?{board:game,pickedGroups:new Map(game.log.map(({j})=>{
+    const {uid,group}=game.items[j];return [uid,group];
+  }))}:null;
+  clearHint();game=null;clearBotReplay();flash=null;
+  if(edit){
+    selection=new Set(editorItems().filter(it=>selection.has(it.uid)).map(it=>it.uid));
+    if(variantPreview)variantPreview.editing=true;
+    if(inspector==='generate'||inspector==='json')inspector='layer';
+  }
+  render();drawPalette();
+  say(edit?'Chỉnh các món còn trên bàn rồi bấm Tiếp tục Playtest.':'Đã về chế độ xếp đồ.');
+}
+function canContinuePlaytest(doc){
+  const {board,pickedGroups}=editingPlaytest;
+  return doc.items.filter(it=>pickedGroups.has(it.uid)&&pickedGroups.get(it.uid)===it.group).length===pickedGroups.size&&
+    board.level.boxes.slice(0,lockedBoxCount()).every((box,i)=>doc.boxes[i]?.group===box.group&&doc.boxes[i].count===box.count);
+}
 async function startPlay(){
-  if(!level||playingLoad||generationBusy||drag)return;if(game){clearHint();game=null;botReplay=null;render();say('Đã về chế độ xếp đồ.');return;}
+  if(!level||playingLoad||generationBusy||drag)return;
+  if(game){leavePlay();return;}
+  if(editingPlaytest&&!canContinuePlaytest(level)){
+    say('Giữ nguyên đồ đã dọn và hộp đã mở để tiếp tục lượt hiện tại.');return;
+  }
   if(!check(level).ok){templateDrawing=null;inspector='box';renderPlacement();renderPanel();say('Số chỗ trong hộp phải khớp số đồ của từng nhóm. Xem mục Hộp & luật.');return;}
   playingLoad=true;renderVariantPreview();renderSolveControls();say('Đang nạp viền sprite để playtest…');
   try{
     const target=level;await Promise.all([...new Set(level.items.map(i=>i.asset))].map(getMask));if(level!==target)return;
     pending=null;paletteGesture=null;ghost=null;templateDrawing=null;
     const doc=playtestDocument();
-    game=new Playtest(doc,masks);resetHint();render();drawPalette();
-    say(legacyHitActive?'Đang thử vùng chạm GDD gốc trên ảnh vẽ lại.':'Bấm đồ không bị đè để dọn. Có 2 hộp mở và 5 slot chờ.');
+    const previous=editingPlaytest?.board;
+    const next=new Playtest(doc,masks);
+    if(previous?.moves)next.continueFrom(previous);
+    game=next;editingPlaytest=null;resetHint();render();drawPalette();
+    say(previous?`Đã tiếp tục Playtest ở lượt ${game.moves}.`:legacyHitActive?'Đang thử vùng chạm GDD gốc trên ảnh vẽ lại.':'Bấm đồ không bị đè để dọn. Có 2 hộp mở và 5 slot chờ.');
   }catch(e){say(e.message)}finally{playingLoad=false;renderVariantPreview();renderSolveControls();}
 }
 function boxCard(order,count,position){
   const editor=position!==undefined;
-  const card=create(editor?'button':'div',undefined,'test-box'),icon=create('div',undefined,'box-art');
+  const hintButton=!editor&&order&&game?.state==='playing';
+  const card=create(editor||hintButton?'button':'div',undefined,'test-box'),icon=create('div',undefined,'box-art');
   if(!level.background.asset.startsWith('Art/RoomSortOffline/')&&catalog.ui.GP_Box0)
     icon.style.backgroundImage=`url("${assetURL(catalog.ui.GP_Box0)}")`;
   const it=order&&level.items.find(i=>i.group===order.group);
@@ -1652,6 +1706,12 @@ function boxCard(order,count,position){
       selectedBox=selectedBox===order?null:order;
       renderBoxMatch();schedule();
     };
+  }else if(hintButton){
+    card.type='button';
+    card.title=`Gợi ý đồ cho hộp ${order.label}`;
+    card.disabled=!hintEnabled;
+    icon.querySelector('img')?.setAttribute('draggable','false');
+    card.onclick=()=>showBoxHint(order.group);
   }
   card.append(icon,text);
   return card;
@@ -1687,31 +1747,34 @@ function renderBoxPreview(){
   }
   renderBoxMatch();
 }
+function renderBotControls(){
+  $('runBot').disabled=botJob?.game===game;
+  $('stepBot').hidden=!botReplay || botReplay.index>=botReplay.points.length;
+}
 function renderPlay(){
   renderSolveControls();
-  $('runBot').disabled=botJob===game;
-  $('stepBot').hidden=!botReplay || botReplay.index>=botReplay.points.length;
+  renderBotControls();
   if(playMotion?.game===game)return;
   clearPlayMotion();
   renderPlayHud(game);
   const done=$('finish');done.hidden=game.state==='playing';
   if(!done.hidden)done.replaceChildren(create('strong',game.state==='win'?'Đã dọn sạch!':'Hết chỗ trong khay'),create('div',`${game.moves} lượt · Khay cao nhất ${game.peak}/5`),btn('Chơi lại',restart));
 }
-function renderPlayHud({boxes:openBoxes,tray:waiting}){
+function renderPlayHud({boxes:openBoxes,tray:waiting},board=game){
   const boxes=$('testBoxes'),tray=$('testTray');
   boxes.hidden=false;tray.hidden=false;
   $('boxMatch').hidden=true;
   boxes.classList.remove('editor-boxes');
   boxes.setAttribute('aria-label','Hộp đang mở');boxes.removeAttribute('tabindex');
   boxes.replaceChildren(...openBoxes.map(b=>{
-    const order=game.order(b),card=boxCard(order,b.count);
+    const order=board.order(b),card=boxCard(order,b.count);
     if(!order)card.classList.add('empty-box-slot');
     return card;
   }));
   tray.replaceChildren();
   for(let i=0;i<5;i++){const cell=create('div',undefined,'slot');cell.title=`Slot chờ ${i+1}`;
     if(!level.background.asset.startsWith('Art/RoomSortOffline/')&&catalog.ui.GP_Slot)cell.style.backgroundImage=`url("${assetURL(catalog.ui.GP_Slot)}")`;
-    if(waiting[i]!==undefined)cell.append(thumb(game.items[waiting[i]].asset));tray.append(cell);
+    if(waiting[i]!==undefined)cell.append(thumb(board.items[waiting[i]].asset));tray.append(cell);
   }
 }
 function clearPlayMotion(){
@@ -1791,7 +1854,14 @@ async function runPlayMotion(motion){
     if(playMotion===motion){clearPlayMotion();renderPlay();schedule();}
   }
 }
-function clearHint(){clearTimeout(hintTimer);hintTimer=null;hintItem=null;}
+function clearHint(){clearTimeout(hintTimer);hintTimer=null;hintItem=null;boxHint=null;}
+function showBoxHint(group){
+  if(!hintEnabled||game?.state!=='playing')return;
+  clearHint();
+  boxHint={group,at:performance.now(),pulse:!matchMedia('(prefers-reduced-motion: reduce)').matches};
+  hintTimer=setTimeout(()=>{resetHint();schedule();},1600);
+  schedule();
+}
 function resetHint(){
   clearHint();
   if(!hintEnabled||!game||game.state!=='playing')return;
@@ -1803,7 +1873,7 @@ function resetHint(){
     schedule();
   },3000);
 }
-function restart(){if(!game)return;game=new Playtest(game.level,masks);botReplay=null;flash=null;resetHint();renderPlay();schedule();say('Đã bắt đầu lại màn.');}
+function restart(){if(!game)return;clearBotReplay();game=new Playtest(game.level,masks);flash=null;resetHint();renderPlay();schedule();say('Đã bắt đầu lại màn.');}
 function playtestDocument(){
   const doc=clone(level),geometry=legacyHitActive&&legacyHitGeometry(level);
   if(geometry)doc.sourceGeometry={layout:TidyGame.layoutKey(doc.items),items:geometry};
@@ -1817,7 +1887,7 @@ function solveKey(){
 }
 
 function currentBotStall(){
-  if(!botStall)return null;
+  if(!botStall||editingPlaytest)return null;
   if(game)return game.level===botStall.doc?botStall:null;
   return level===botStall.level&&solveKey()===botStall.key?botStall:null;
 }
@@ -1829,16 +1899,15 @@ function renderSolveControls(){
   check.textContent=editorSolveJob?'Đang tìm đường giải…':'Check solvable';
   const stall=currentBotStall();
   resume.hidden=!stall;
-  resume.disabled=playingLoad||generationBusy||!!editorSolveJob||!!(game&&botJob===game);
-  if(stall)resume.title=`Dừng trước lượt ${stall.points.length+1} · ${stall.reason}`;
+  resume.disabled=playingLoad||generationBusy||!!editorSolveJob||botJob?.game===game;
+  if(stall)resume.title=`Dừng trước lượt ${(stall.start?.moves??0)+stall.points.length+1} · ${stall.reason}`;
 }
 
 // Keep only turns the HTML Playtest can replay. The losing tap stays available to change.
 function checkpointFor(board,paths){
   let best={points:[],reason:'Bot chưa đi được nước đầu tiên.'};
   for(const path of paths){
-    const simulation=new Playtest(board.level,masks);
-    simulation.cache=board.cache;
+    const simulation=board.copy();
     const points=[];
     let reason='Bot dừng ở trạng thái này.';
     for(const uid of path){
@@ -1862,10 +1931,10 @@ async function analyzeSolvable(board,isCurrent,{sampleAll=false}={}){
   const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
   const doc=board.level;
   const verify=route=>{
-    const proof=route&&TidyGenerator.verifyRoute(doc,masks,doc.boxes,route.path,board.cache);
+    const proof=route&&TidyGenerator.verifyPlaytestRoute(board.copy(),route.path);
     return proof?{route,proof}:null;
   };
-  const stored=Offline.proofRoute(doc);
+  const stored=!board.moves&&Offline.proofRoute(doc);
   let selected=stored?verify({path:stored}):null;
   if(selected&&!sampleAll)return {selected};
   const model=TidyBot.fromPlaytest(board),passes=[];
@@ -1905,10 +1974,11 @@ async function analyzeSolvable(board,isCurrent,{sampleAll=false}={}){
   return {summary,checkpoint:checkpointFor(board,paths)};
 }
 
-function reportBotStall(result,doc,context,key){
-  botStall={...result.checkpoint,doc,level:context,key};
+function reportBotStall(result,board,context,key){
+  const doc=board.level,start=board.moves?board.copy():null;
+  botStall={...result.checkpoint,doc,start,level:context,key};
   const {points,reason}=botStall;
-  say(`Chưa tìm thấy đường giải. Bot đi được ${points.length}/${doc.items.length} lượt trước khi kẹt. ${reason}`);
+  say(`Chưa tìm thấy đường giải. Bot đi được ${(start?.moves??0)+points.length}/${doc.items.length} lượt trước khi kẹt. ${reason}`);
 }
 
 async function checkSolvable(){
@@ -1925,59 +1995,89 @@ async function checkSolvable(){
   try{
     await Promise.all([...new Set(doc.items.map(it=>it.asset))].map(getMask));
     if(!isCurrent())return;
-    const result=await analyzeSolvable(new Playtest(doc,masks),isCurrent);
+    const board=new Playtest(doc,masks);
+    const result=await analyzeSolvable(board,isCurrent);
     if(!result||!isCurrent())return;
     if(result.selected){
       const {points,peak}=result.selected.proof;
       say(`Có đường giải · Đã kiểm tra ${points.length} lượt bấm · Khay cao nhất ${peak}/5.`);
-    }else reportBotStall(result,doc,context,key);
+    }else reportBotStall(result,board,context,key);
   }catch(error){if(isCurrent())say(error.message);}
   finally{editorSolveJob=null;renderSolveControls();}
 }
 
+function clearBotReplay(){botReplay=null;}
+
 async function runBot(){
-  if(!game||botJob===game)return;
+  if(!game||botJob?.game===game)return;
+  if(botReplay){
+    say(botReplay.index<botReplay.points.length?
+      `Bấm Bước bot để đi lượt ${botReplay.index+1}.`:'Bot đã đi hết đường giải. Nhấn Ctrl+Z để lùi một bước.');
+    return;
+  }
   const target=game,context=level,key=solveKey();
-  const isCurrent=()=>game===target;
-  botJob=target;botReplay=null;botStall=null;renderPlay();say('Đang phân tích đường gỡ các lớp đồ…');
+  const start=target.state==='playing'?target:new Playtest(target.level,masks);
+  const replay={game:target,start,points:[],index:0,history:[]};
+  const isCurrent=()=>game===target&&botReplay===replay;
+  botJob=botReplay=replay;botStall=null;renderPlay();say('Đang phân tích đường gỡ các lớp đồ…');
   try{
     await new Promise(resolve=>requestAnimationFrame(resolve));
     if(!isCurrent())return;
-    const result=await analyzeSolvable(target,isCurrent,{sampleAll:true});
+    const result=await analyzeSolvable(start,isCurrent,{sampleAll:true});
     if(!result||!isCurrent())return;
     if(result.selected){
       const {route,proof}=result.selected;
       const recovery=result.model.recovery(route.path);
-      botReplay={points:proof.points,index:0};
+      replay.points=proof.points;
       const sensitivity=recovery.samples.length ? ` · Cứu được ${recovery.samples.filter(test=>test.recovered).length}/${recovery.samples.length} nước lệch đã thử` : '';
       say(`${result.summary} · Đường thắng đã kiểm, khay tối đa ${proof.peak}/5${sensitivity}.`);
-    }else reportBotStall(result,target.level,context,key);
+    }else reportBotStall(result,start,context,key);
   }catch(error){if(isCurrent())say(error.message);}
-  finally{if(botJob===target)botJob=null;if(isCurrent())renderPlay();}
+  finally{
+    if(botJob===replay)botJob=null;
+    if(isCurrent()){
+      if(!replay.points.length)clearBotReplay();
+      renderPlay();
+    }
+  }
 }
 
 function resumeStalled(){
   const stall=currentBotStall();
   if(!stall||playingLoad||generationBusy||drag)return;
-  const resume=new Playtest(stall.doc,masks);
+  const resume=stall.start?.copy()??new Playtest(stall.doc,masks);
   for(const point of stall.points)resume.tapAt(...point);
   pending=null;paletteGesture=null;ghost=null;templateDrawing=null;
-  game=resume;botReplay=null;flash=null;resetHint();render();
+  clearBotReplay();game=resume;flash=null;resetHint();render();
   say(`Đến lượt ${resume.moves+1}. ${stall.reason} Bạn có thể thử nước khác.`);
 }
 function stepBot(){
-  if(!botReplay || botReplay.index>=botReplay.points.length)return;
-  if(!botReplay.index){game=new Playtest(game.level,masks);flash=null;resetHint();renderPlay();}
-  const [x,y]=botReplay.points[botReplay.index++];
-  tap(x,y,true,true);
+  const replay=botReplay;
+  if(!game||!replay||replay.index>=replay.points.length)return;
+  if(!replay.index&&game!==replay.start){game=replay.start;flash=null;resetHint();renderPlay();}
+  const before=game.progress();
+  const [x,y]=replay.points[replay.index];
+  const move=tap(x,y,true,true);
+  if(move.kind!=='box'&&move.kind!=='tray')return;
+  replay.history.push(before);replay.index++;
+  renderBotControls();
+}
+function undoBotStep(){
+  if(!game||!botReplay?.index)return false;
+  clearPlayMotion();
+  game.restoreProgress(botReplay.history.pop());
+  botReplay.index--;
+  flash=null;playHover=null;resetHint();renderPlay();schedule();
+  say(`Đã hoàn tác lượt bot ${botReplay.index+1}.`);
+  return true;
 }
 function tap(x,y,bot=false,animate=!bot){
-  if(!bot)botReplay=null;
   playHover=null;
   if(playMotion?.game!==game||!animate)clearPlayMotion();
   const effects=animate?[]:undefined;
   const before=effects&&!playMotion?{game,boxes:game.boxes.map(b=>({...b})),tray:[...game.tray],queue:[],animations:new Set()}:null;
   const r=game.tapAt(x,y,effects);
+  if(!bot&&(r.kind==='box'||r.kind==='tray'))clearBotReplay();
   if(effects?.length){
     if(before)playMotion=before;
     playMotion.queue.push(...effects);
@@ -1988,6 +2088,7 @@ function tap(x,y,bot=false,animate=!bot){
   else if(r.kind==='full')say('Khay đầy. Hãy lấy món vào thẳng hộp đang mở.');
   else if(r.kind==='box'||r.kind==='tray')say(`${game.room.size} món trên nền · ${game.tray.length}/5 slot chờ · ${game.delivered}/${game.items.length} đã vào hộp.`);
   renderPlay();schedule();
+  return r;
 }
 
 function openReport(){
@@ -2268,7 +2369,7 @@ function bind(){
   $('flipX').onclick=()=>flip('x');$('flipY').onclick=()=>flip('y');
   $('shrinkGroup').onclick=()=>scaleSelection(.9);$('growGroup').onclick=()=>scaleSelection(1.1);
   $('alignGroup').onchange=e=>{if(e.target.value)align(e.target.value);e.target.value='';};
-  $('fitItem').onclick=()=>resetSize(chosen());$('fitAll').onclick=()=>{if(level)resetSize([...level.items]);};
+  $('fitItem').onclick=()=>resetSize(chosen());$('fitAll').onclick=()=>{if(level)resetSize([...editorItems()]);};
   for(const k of ['x','y','angle','scaleX','scaleY'])$(k).onchange=()=>{
     const it=item(),n=+$(k).value,scale=k.startsWith('scale');if(!it)return;
     if($(k).value!==''&&Number.isFinite(n)&&Math.abs(n)<=(scale?1000:1e7)&&(!scale||Math.abs(n)>=.0001)){
@@ -2294,6 +2395,7 @@ function bind(){
     if(!preview||preview.showOriginal||game||playingLoad||generationBusy||drag)return;
     preview.editing=!preview.editing;
     if(!preview.editing){
+      editingPlaytest=null;
       cancelPlacement();setMarquee(false);selection=new Set();selectedBox=null;
     }else if(inspector==='generate')inspector='layer';
     render();drawPalette();
@@ -2327,12 +2429,16 @@ function bind(){
     const value=$('scatterGroup').value;
     if(value!==''){scatterGroups.add(Number(value));renderGenerator();}
   };
-  $('play').onclick=startPlay;$('exitPlay').onclick=startPlay;$('restart').onclick=restart;
+  $('play').onclick=$('retestLevel').onclick=startPlay;
+  $('exitPlay').onclick=$('exitPlayEdit').onclick=()=>leavePlay();
+  $('editPlay').onclick=()=>leavePlay(true);
+  $('restart').onclick=restart;
   $('hintToggle').onclick=()=>{
     hintEnabled=!hintEnabled;
     $('hintToggle').textContent=hintEnabled?'Hint: Bật':'Hint: Tắt';
     $('hintToggle').classList.toggle('active',hintEnabled);
     $('hintToggle').setAttribute('aria-pressed',String(hintEnabled));
+    for(const card of $('testBoxes').querySelectorAll('button.test-box'))card.disabled=!hintEnabled;
     resetHint();schedule();
   };
   $('runBot').onclick=runBot;$('stepBot').onclick=stepBot;
@@ -2395,6 +2501,10 @@ function bind(){
     if(e.key==='Escape'&&templateDrawing){templateDrawing=null;refreshTemplate();return;}
     if(e.key==='Escape'&&pending){cancelPlacement();say('Đã dừng đặt đồ. Bấm một món trên nền để di chuyển.');return;}
     if(e.target.matches('input,select,textarea,[contenteditable]'))return;
+    if(game&&(e.ctrlKey||e.metaKey)&&!e.shiftKey&&!e.altKey&&e.key.toLowerCase()==='z'){
+      if(undoBotStep())e.preventDefault();
+      return;
+    }
     if(e.code==='Space'&&!e.ctrlKey&&!e.altKey&&!e.metaKey){
       holdCamera(true);
       if(canvas.matches(':hover')||!e.target.closest('button,a,summary,label'))e.preventDefault();
@@ -2404,7 +2514,7 @@ function bind(){
       switch(e.key.toLowerCase()){
         case 'z':rewind(!e.shiftKey);break;
         case 'y':rewind(false);break;
-        case 'a':cancelPlacement();setSelection(level.items.map(it=>it.uid));break;
+        case 'a':cancelPlacement();setSelection(editorItems().map(it=>it.uid));break;
         case 'd':duplicate();break;
         case 'c':
           if(!selection.size)return;
