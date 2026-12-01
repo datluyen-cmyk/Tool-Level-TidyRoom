@@ -114,6 +114,7 @@ dialog{width:min(570px,calc(100% - 28px));padding:0;border:1px solid var(--line)
 .layer-stack[data-color="4"]{--stack-tint:#faedf0;--stack-border:#eacbd4}
 .layer-stack[data-color="5"]{--stack-tint:#f6f4e2;--stack-border:#e3dbaf}
 .layer-stack-label{padding:1px 4px;color:var(--soft);font-size:11px;font-weight:700}
+.layer-stack-header{display:flex;justify-content:space-between;align-items:center;gap:6px;padding-right:0}
 .layer-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center}
 .layer-check{margin:0;width:18px;height:18px;accent-color:#287459;cursor:pointer}
 .layer-picker-row{display:grid;grid-template-columns:auto 36px minmax(0,1fr) auto;gap:10px;align-items:center;min-height:38px;cursor:pointer}

@@ -203,11 +203,13 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     await page.locator('#fitAll').click();await wait(()=>document.querySelector('#scaleX').value==='-1');
     await page.locator('#undo').click();assert.equal(await page.inputValue('#scaleX'),'-2');
     const rect=await board.boundingBox();await page.mouse.click(rect.x+6,rect.y+rect.height/2);
-    assert.equal(await page.locator('#layers .layer').count(),3);
-    assert.match(await page.locator('#notice').innerText(),/trong khung ảnh nền/);
+    await wait(()=>level.items.length===4);
+    assert(await page.evaluate(()=>Math.abs(level.items.at(-1).x)>level.background.width/2));
+    await page.locator('#undo').click();
     await clickWorld(bg.w/2-10,0);
-    assert.equal(await page.locator('#layers .layer').count(),3);
-    assert.match(await page.locator('#notice').innerText(),/trong khung ảnh nền/);
+    await wait(()=>level.items.length===4);
+    assert(await page.evaluate(()=>!TidyGame.fitsBackground(level.background,level.items.at(-1))));
+    await page.locator('#undo').click();
     await clickWorld(-140,120);await wait(()=>document.querySelectorAll('#layers .layer').length===4);
     await clickWorld(160,-90);await wait(()=>document.querySelectorAll('#layers .layer').length===5);
     assert.deepEqual((await page.locator('#layers .layer small').allTextContents()).sort(),['L0','L0','L0','L1','L1']);
@@ -229,12 +231,17 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     assert.equal(await sprite.getAttribute('aria-pressed'),'false');
     await clickWorld(160,-90);
     await writeField('x',String(bg.w));
-    assert(Math.abs(Number(await page.inputValue('#x'))-160)<3);
-    const oldY=await page.inputValue('#y');
+    assert.equal(Number(await page.inputValue('#x')),bg.w);
+    await page.locator('#undo').click();
     await page.mouse.move(...await worldPoint(160,-90));await page.mouse.down();
     await page.mouse.move(rect.x+5,rect.y+rect.height/2,{steps:12});await page.mouse.up();
-    assert(Math.abs(Number(await page.inputValue('#x'))-160)<3);
-    assert.equal(await page.inputValue('#y'),oldY);
+    assert(Number(await page.inputValue('#x')) < -bg.w/2);
+    assert(await page.evaluate(async()=>{
+      const data=Offline.compact(level),ordered=TidyGame.sorted(level.items);
+      const pack=await Offline.importFiles([new File([JSON.stringify(data)],'Level_1.json')],'auto');
+      return pack.levels[0]?.items.every((it,i)=>it.x===ordered[i].x&&it.y===ordered[i].y);
+    }));
+    await page.locator('#undo').click();
     await page.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);
     await page.mouse.wheel(0,320);
     await page.waitForFunction(()=>view.zoom<.7);
@@ -246,8 +253,8 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     await page.mouse.move(cardAgain.x+cardAgain.width/2,cardAgain.y+cardAgain.height/2);
     await page.mouse.down();
     await page.mouse.move(rect.x+36,rect.y+rect.height/2,{steps:16});await page.mouse.up();
-    assert.equal(await page.locator('#layers .layer').count(),5);
-    assert.match(await page.locator('#notice').innerText(),/trong khung ảnh nền/);
+    await wait(()=>level.items.length===6);
+    assert(await page.evaluate(()=>level.items.at(-1).x < -level.background.width/2));
     await page.locator('#library').click();
     assert.deepEqual(await page.locator('#allHappy,#allTidy,#allRoom').allTextContents(),
       ['Happy Tidy Room (Lumos)','Tidy Room Circle','Amochioom (Room Sort)']);
@@ -749,7 +756,9 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     assert.deepEqual(moved.items[2],original.items[2]);
     await page.keyboard.press('Control+z');assert.deepEqual(await state(),original);
     await page.keyboard.press('Control+Shift+z');assert.deepEqual(await state(),moved);
-    await boxSelect([-78,78],[bg.w/2+100,78]);
+    const boardEdge=await board.boundingBox();
+    await page.mouse.move(...await worldPoint(-78,78));await page.mouse.down();
+    await page.mouse.move(boardEdge.x+boardEdge.width+15,boardEdge.y+boardEdge.height/2,{steps:10});await page.mouse.up();
     assert.deepEqual(await state(),moved);
     await page.mouse.move(...await worldPoint(-78,78));await page.mouse.down();
     await page.mouse.move(...await worldPoint(-25,160),{steps:8});await page.keyboard.press('Escape');await page.mouse.up();
@@ -966,6 +975,18 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     await boxSelect([43,-22],[-33,28]);
     assert.deepEqual((await state()).selection,['overlap-0','overlap-1']);
     assert.equal(await page.locator('#marqueeSelect').getAttribute('aria-pressed'),'false');
+    await page.evaluate(()=>{
+      patch(()=>{level.items.find(it=>it.uid==='overlap-2').x=180;});
+      setSelection(['overlap-0','overlap-2']);
+    });
+    const clusterCheck=page.locator('#layers .layer-stack-check');
+    assert(await clusterCheck.evaluate(input=>input.indeterminate&&!input.checked));
+    await clusterCheck.click();
+    assert.deepEqual([...((await state()).selection)].sort(),['overlap-0','overlap-1','overlap-2']);
+    assert(await clusterCheck.evaluate(input=>input.checked&&!input.indeterminate));
+    await clusterCheck.press('Space');
+    assert.deepEqual((await state()).selection,['overlap-2']);
+    assert(await clusterCheck.evaluate(input=>!input.checked&&!input.indeterminate));
     await page.evaluate(async asset=>{
       const doc=newLevel();
       doc.rule='direct';

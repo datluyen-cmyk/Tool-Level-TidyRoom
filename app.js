@@ -1,4 +1,4 @@
-const {Playtest, sorted, check, fitsBackground, itemBounds, stackLayers, itemAt, ROUND} = TidyGame;
+const {Playtest, sorted, check, itemBounds, stackLayers, itemAt, ROUND} = TidyGame;
 
 const $=id=>document.getElementById(id), canvas=$('board'), ctx=canvas.getContext('2d');
 const create=(tag,txt,cls)=>{const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e};
@@ -10,7 +10,9 @@ const normalize=s=>s.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,''
 const slug=s=>normalize(s).replace(/[^a-z0-9_-]+/g,'-').replace(/^[-_]+|[-_]+$/g,'').slice(0,65)||'level';
 const assetURL=Offline.artURL;
 const say=s=>{$('notice').textContent=s};
-const boundaryMessage='Đặt toàn bộ món đồ trong khung ảnh nền.';
+const canvasDropMessage='Thả món đồ trong vùng canvas.';
+const coordinateMessage='Tọa độ vượt phạm vi lưu của level.';
+const validItemPosition=({x,y})=>Math.abs(x)<=1e7&&Math.abs(y)<=1e7;
 let catalog,level=null,assetLookup=new Map(),groupNames=new Map(),batch=null,batchPos=-1,pending=null,game=null,playingLoad=false;
 let standardGroups=[];
 let selection=new Set(),clipboard=[],pasteOffset=0,marqueeMode=false,showPortrait=false;
@@ -244,13 +246,13 @@ async function place(p,a,targetLevel){
     const size=referenceSize(a,background)||await sizeFor(a,background);
     if(level!==targetLevel||level.background!==background||game||playingLoad)return;
     const transform=placementAt(p,size);
-    if(!fitsBackground(background,transform)){say(boundaryMessage);return;}
+    if(!validItemPosition(transform)){say(coordinateMessage);return;}
     const group=a.group??0;const linked=level.boxes.find(o=>o.group===group);
     const same=level.items.find(i=>i.group===group);
     patch(()=>{
       const uid=newItemId();level.items.push({uid,asset:a.path,group,targetType:linked?.targetType??same?.targetType??group,layer:Math.max(-1,...level.items.map(i=>i.layer))+1,...transform});selection=new Set([uid]);
     });
-    say(`Đã đặt ${a.id} · X ${p.x} / Y ${p.y}. ${pending?'Bấm để đặt tiếp hoặc nhấn Esc.':'Kéo đồ trên nền để chỉnh vị trí.'}`);
+    say(`Đã đặt ${a.id} · X ${p.x} / Y ${p.y}. ${pending?'Bấm để đặt tiếp hoặc nhấn Esc.':'Kéo đồ trên canvas để chỉnh vị trí.'}`);
   }catch(e){say(`Không đặt được ${a.id}: ${e.message}`)}
 }
 async function resetSize(items){
@@ -791,8 +793,28 @@ function renderLayerStacks(layers){
     const section=create('section',undefined,'layer-stack');
     section.dataset.stack=key;
     section.dataset.color=number%6;
-    section.append(create('div',`Cụm ${++number} · ${items.length} món`,'layer-stack-label'),
-      ...items.map(it=>layerRow(it,layers.get(it.uid).depth)));
+    const stackNumber=++number;
+    const header=create('label',undefined,'layer-stack-label layer-stack-header');
+    const checkbox=create('input',undefined,'layer-check layer-stack-check');
+    const selected=items.filter(it=>selection.has(it.uid)).length;
+    checkbox.type='checkbox';
+    checkbox.checked=selected===items.length;
+    checkbox.indeterminate=selected>0&&!checkbox.checked;
+    checkbox.disabled=!canEdit();
+    checkbox.setAttribute('aria-label',`Chọn tất cả ${items.length} món trong cụm ${stackNumber}`);
+    checkbox.onchange=()=>{
+      if(!canEdit())return;
+      cancelPlacement();
+      const next=new Set(selection);
+      for(const it of items){
+        if(checkbox.checked)next.add(it.uid);
+        else next.delete(it.uid);
+      }
+      setSelection(next);
+      list.querySelector(`[data-stack="${CSS.escape(key)}"] .layer-stack-check`)?.focus({preventScroll:true});
+    };
+    header.append(create('span',`Cụm ${stackNumber} · ${items.length} món`),checkbox);
+    section.append(header,...items.map(it=>layerRow(it,layers.get(it.uid).depth)));
     list.append(section);
   }
   if(singles.length){
@@ -862,16 +884,12 @@ function clearLayerDrop(){
   layerDrop=null;
 }
 function positionInTargetStack(item,target){
-  const bg=level.background,shape=itemBounds({...item,x:0,y:0});
-  const limitX=bg.width/2-shape.right,limitY=bg.height/2-shape.top;
-  if(limitX<0||limitY<0)return null;
   const bounds=itemBounds(target);
   const offsets=[[0,0],[-.20,0],[.20,0],[0,.20],[0,-.20],[-.20,.20],[.20,.20],[-.20,-.20],[.20,-.20]];
   for(const [u,v] of offsets){
-    const x=Math.min(limitX,Math.max(-limitX,target.x+u*(bounds.right-bounds.left)));
-    const y=Math.min(limitY,Math.max(-limitY,target.y+v*(bounds.top-bounds.bottom)));
+    const x=target.x+u*(bounds.right-bounds.left),y=target.y+v*(bounds.top-bounds.bottom);
     const moved={...item,x,y};
-    if(!fitsBackground(bg,moved))continue;
+    if(!validItemPosition(moved))continue;
     const overlap=stackLayers([moved,target],masks);
     if(overlap.get(moved.uid).stack===overlap.get(target.uid).stack)return moved;
   }
@@ -1125,7 +1143,7 @@ function boundsOf(items){
 }
 function applyTransforms(items,projects){
   if(!items.length)return;
-  if(!projects.every(it=>fitsBackground(level.background,it))){say(boundaryMessage);return;}
+  if(!projects.every(validItemPosition)){say(coordinateMessage);return;}
   patch(()=>items.forEach((it,i)=>Object.assign(it,projects[i])));
 }
 function angleFor(degrees){return ROUND(((degrees+180)%360+360)%360-180);}
@@ -1181,15 +1199,15 @@ function align(key){
 function pasteItems(items,step=1){
   if(!canEdit()||drag||!items.length)return false;
   if(level.items.length+items.length>3000){say('Mỗi màn chứa tối đa 3000 món.');return false;}
-  const bounds=boundsOf(items),bg=level.background,m=20*step;
+  const bounds=boundsOf(items),m=20*step;
   const offsets=[[m,-m],[-m,-m],[m,m],[-m,m],[m,0],[-m,0],[0,m],[0,-m]];
   if(items===clipboard)offsets.push([-bounds.x,-bounds.y],[0,0]);
   let result;
   for(const [x,y] of offsets){
     const proposal=items.map(it=>translate(it,x,y));
-    if(proposal.every(it=>fitsBackground(bg,it))){result=proposal;break;}
+    if(proposal.every(validItemPosition)){result=proposal;break;}
   }
-  if(!result){say(boundaryMessage);return false;}
+  if(!result){say(coordinateMessage);return false;}
   patch(()=>{
     let layer=Math.max(-1,...level.items.map(i=>i.layer))+1;
     const added=[];
@@ -1374,7 +1392,7 @@ function draw(){
     const img=getImage(preview.path);
     const [gx,gy]=screen(ghost.x,ghost.y);
     const d=referenceSize(preview,level.background);
-    if(d&&fitsBackground(b,placementAt(ghost,d))){
+    if(d&&validItemPosition(ghost)){
       if(img.naturalWidth){
         const w=d.w*s,h=d.h*s;
         ctx.save();ctx.globalAlpha=.65;ctx.drawImage(img,gx-w/2,gy-h/2,w,h);ctx.restore();
@@ -1408,7 +1426,7 @@ function endPalette(e,cancel=false){
   g.tile.suppressClick=true;
   pending=null;renderPlacement();schedule();
   if(!cancel&&g.target===level&&overBoard(e))place(pointForPlacement(e),g.a,g.target);
-  else if(!cancel)say(boundaryMessage);
+  else if(!cancel)say(canvasDropMessage);
 }
 document.addEventListener('pointerup',endPalette,true);
 document.addEventListener('pointercancel',e=>endPalette(e,true),true);
@@ -1494,7 +1512,7 @@ function moveGesture(g,e,sx,sy){
     }
     results=g.items.map(it=>translate(it,dx,dy));
   }
-  g.invalid=results.some(it=>!fitsBackground(level.background,it));
+  g.invalid=results.some(it=>!validItemPosition(it));
   g.projects=new Map(results.map(it=>[it.uid,it]));
   if(results.length===1&&inspector==='layer'){
     for(const key of ['x','y','angle','scaleX','scaleY'])$(key).value=results[0][key];
@@ -1551,7 +1569,7 @@ function endDrag(e,cancel=false){
     templateDrawing.points=templateDragPoints(g);
     finishTemplate();
   }else if(!cancel&&['move','rotate','resize'].includes(g.type)&&g.moved){
-    if(g.invalid||(g.type==='move'&&!overBoard(e)))say(boundaryMessage);
+    if(g.type==='move'&&!overBoard(e))say(canvasDropMessage);
     else applyTransforms(g.items,[...g.projects.values()]);
   }else if(!cancel&&g.type==='marquee'){
     finishMarquee(g);
@@ -2227,8 +2245,7 @@ function bind(){
     const it=item(),n=+$(k).value,scale=k.startsWith('scale');if(!it)return;
     if($(k).value!==''&&Number.isFinite(n)&&Math.abs(n)<=(scale?1000:1e7)&&(!scale||Math.abs(n)>=.0001)){
       const value=ROUND(n)||(scale?n:0);
-      if(fitsBackground(level.background,{...it,[k]:value}))patch(()=>it[k]=value);
-      else say(boundaryMessage);
+      patch(()=>it[k]=value);
     }
     $(k).value=it[k];
   };
