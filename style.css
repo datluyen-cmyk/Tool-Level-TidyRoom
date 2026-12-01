@@ -61,6 +61,10 @@ dialog{width:min(570px,calc(100% - 28px));padding:0;border:1px solid var(--line)
 .batchbar{gap:5px}
 .batchbar select,.batchbar button{padding:3px 7px;font-size:12px}
 .workfoot{min-height:26px}
+#solveStatus{min-width:0;max-width:45%;overflow:hidden;text-overflow:ellipsis;font-size:11px;font-weight:600;white-space:nowrap}
+#solveStatus[data-state="error"]{color:#ab2725}
+#solveStatus[data-state="success"]{color:#24634b}
+.solve-popup{position:absolute;z-index:3;bottom:36px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 24px);padding:9px 15px;border:1px solid #e8a49e;border-radius:9px;background:#fff2f0;color:#ab2725;box-shadow:0 4px 18px #15251c40;font-weight:700;text-align:center;pointer-events:none}
 #boxBalance{display:flex;min-width:0;max-width:55%;overflow-x:auto;scrollbar-width:thin;gap:8px;font-weight:650}
 #boxBalance span{white-space:nowrap}
 .balance-short{color:#a52e32}
