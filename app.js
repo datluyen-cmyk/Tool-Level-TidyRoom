@@ -1873,8 +1873,9 @@ async function checkSolvable(){
     return;
   }
   const context=level,key=solveKey(),doc=playtestDocument();
+  doc.rule='strict';
   const isCurrent=()=>level===context&&!game&&solveKey()===key;
-  editorSolveJob=doc;botStall=null;renderSolveControls();say('Đang tìm và phát lại đường giải…');
+  editorSolveJob=doc;botStall=null;renderSolveControls();say('Đang kiểm tra theo luật đầy 5 slot chờ là thua…');
   try{
     await Promise.all([...new Set(doc.items.map(it=>it.asset))].map(getMask));
     if(!isCurrent())return;

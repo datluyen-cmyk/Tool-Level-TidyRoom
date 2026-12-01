@@ -968,18 +968,21 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     assert.equal(await page.locator('#marqueeSelect').getAttribute('aria-pressed'),'false');
     await page.evaluate(async asset=>{
       const doc=newLevel();
-      doc.rule='strict';
+      doc.rule='direct';
       doc.items=[1,2,3,3,3,3,3].map((group,layer)=>({uid:`stall-${layer}`,asset,group,targetType:group,
         x:0,y:0,layer,width:100,height:85,angle:0,scaleX:1,scaleY:1}));
       doc.boxes=[1,2,3].map(group=>({group,targetType:group,count:group===3?5:1,label:`Hộp ${group}`}));
       await getMask(asset);
+      const directRoute=[6,5,4,3,2,1,0];
+      if(!TidyGenerator.verifyRoute(doc,masks,doc.boxes,directRoute,new Map()))throw Error('Expected direct rule to clear a full tray');
+      Offline.attachProof(doc,directRoute);
       openLevel(doc);
     },key);
     await page.locator('#checkSolvable').click();
     await wait(()=>$('notice').textContent.includes('Chưa tìm thấy đường giải'));
     assert.match(await page.locator('#notice').innerText(),/4\/7 lượt/);
     await page.locator('#resumeStalled').click();
-    assert(await page.evaluate(()=>game?.state==='playing'&&game.moves===4&&game.tray.length===4&&game.room.size===3&&level.items.length===7));
+    assert(await page.evaluate(()=>game?.state==='playing'&&game.level.rule==='strict'&&game.moves===4&&game.tray.length===4&&game.room.size===3&&level.rule==='direct'&&level.items.length===7));
     await page.evaluate(()=>{const point=game.pointFor(2);tap(...point,false,false);});
     assert(await page.evaluate(()=>game.state==='lose'&&game.moves===5));
     await page.locator('#runBot').click();
@@ -987,7 +990,7 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     await page.locator('#resumeStalled').click();
     assert(await page.evaluate(()=>game.state==='playing'&&game.moves===4));
     await page.locator('#exitPlay').click();
-    await page.evaluate(()=>patch(()=>level.rule='direct'));
+    await page.evaluate(()=>patch(()=>level.rule='strict'));
     assert(await page.locator('#resumeStalled').isHidden());
     await page.setViewportSize({width:420,height:880});
     await wait(()=>canvas.clientHeight>550);
