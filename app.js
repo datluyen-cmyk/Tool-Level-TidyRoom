@@ -1387,20 +1387,20 @@ function draw(){
   const queued=game&&playMotion?.game===game?new Set(playMotion.queue.filter(effect=>
     (effect.kind==='box'||effect.kind==='tray')&&effect.fromTray===undefined).map(effect=>effect.j)):null;
   const hintNow=performance.now();
-  const activeBoxHint=game?.state==='playing'&&boxHint;
+  const activeBoxHint=canShowBoxHint()&&boxHint;
   const boxPulse=activeBoxHint?.pulse ? .5+.5*Math.cos((hintNow-activeBoxHint.at)*2*Math.PI/550) : 1;
   items.forEach((original,j)=>{
     const it=drag?.projects?.get(original.uid)??original;
     if(game&&!game.room.has(j)&&!queued?.has(j))return;let [px,py]=screen(it.x,it.y);
     if(flash?.uid===it.uid){const age=performance.now()-flash.at;if(age<280){px+=Math.sin(age/13)*4;schedule()}else flash=null;}
     const img=getImage(it.asset);ctx.save();ctx.translate(px,py);ctx.rotate(-it.angle*Math.PI/180);
-    const boxMatch=activeBoxHint&&activeBoxHint.group===it.group&&game.room.has(j);
+    const boxMatch=activeBoxHint&&activeBoxHint.group===it.group&&(!game||game.room.has(j));
     const autoHint=game?.state==='playing'&&hintItem===j;
     const hintPulse=boxMatch ? boxPulse : autoHint ? .5+.5*Math.sin(hintNow/250) : 0;
     const hintScale=1+.08*hintPulse;
     ctx.scale(it.scaleX*hintScale,it.scaleY*hintScale);
     const iw=it.width*s,ih=it.height*s;
-    const highlight=!game&&showBoxes&&selectedBox;
+    const highlight=!game&&!editingPlaytest&&showBoxes&&selectedBox;
     if(highlight&&it.group!==highlight.group)ctx.globalAlpha=.32;
     if(highlight&&it.group===highlight.group){
       ctx.shadowColor='#fff29b';ctx.shadowBlur=11;
@@ -1687,7 +1687,7 @@ async function startPlay(){
 }
 function boxCard(order,count,position){
   const editor=position!==undefined;
-  const hintButton=!editor&&order&&game?.state==='playing';
+  const hintButton=!editor&&order&&canShowBoxHint();
   const card=create(editor||hintButton?'button':'div',undefined,'test-box'),icon=create('div',undefined,'box-art');
   if(!level.background.asset.startsWith('Art/RoomSortOffline/')&&catalog.ui.GP_Box0)
     icon.style.backgroundImage=`url("${assetURL(catalog.ui.GP_Box0)}")`;
@@ -1855,8 +1855,9 @@ async function runPlayMotion(motion){
   }
 }
 function clearHint(){clearTimeout(hintTimer);hintTimer=null;hintItem=null;boxHint=null;}
+function canShowBoxHint(){return !!editingPlaytest||game?.state==='playing';}
 function showBoxHint(group){
-  if(!hintEnabled||game?.state!=='playing')return;
+  if(!hintEnabled||!canShowBoxHint())return;
   clearHint();
   boxHint={group,at:performance.now(),pulse:!matchMedia('(prefers-reduced-motion: reduce)').matches};
   hintTimer=setTimeout(()=>{resetHint();schedule();},1600);

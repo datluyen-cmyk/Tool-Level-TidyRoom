@@ -1108,11 +1108,14 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     },uid);
     assert.equal(await pickByUid('delivered'),'box');
     assert.equal(await pickByUid('waiting'),'tray');
-    const playProgress=()=>page.evaluate(()=>({
-      room:[...game.room].map(i=>game.items[i].uid).sort(),tray:game.tray.map(i=>game.items[i].uid),
-      log:game.log.map(({j,kind})=>[game.items[j].uid,kind]),boxes:game.boxes,next:game.next,
-      moves:game.moves,delivered:game.delivered,peak:game.peak,state:game.state
-    }));
+    const playProgress=()=>page.evaluate(()=>{
+      const board=game??editingPlaytest.board;
+      return {
+        room:[...board.room].map(i=>board.items[i].uid).sort(),tray:board.tray.map(i=>board.items[i].uid),
+        log:board.log.map(({j,kind})=>[board.items[j].uid,kind]),boxes:board.boxes,next:board.next,
+        moves:board.moves,delivered:board.delivered,peak:board.peak,state:board.state
+      };
+    });
     const beforeEdit=await playProgress();
     assert.deepEqual(beforeEdit.tray,['waiting']);
     assert.equal(beforeEdit.boxes[0].count,1);
@@ -1123,6 +1126,32 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     const editRows=page.locator('#layers .layer[data-uid]');
     assert.deepEqual((await editRows.evaluateAll(rows=>rows.map(row=>row.dataset.uid))).sort(),beforeEdit.room);
     assert.deepEqual(await page.evaluate(()=>drawOrder().map(it=>it.uid).sort()),beforeEdit.room);
+    const editHintToggle=page.locator('#hintToggle');
+    const editHintBox=page.locator('#testBoxes button.test-box').first();
+    assert(await editHintToggle.isVisible());
+    assert.equal(await editHintToggle.getAttribute('aria-pressed'),'true');
+    await editHintBox.click();
+    assert.equal(await page.evaluate(()=>boxHint?.group),1);
+    const highlightedSprites=await page.evaluate(asset=>{
+      const sprite=getImage(asset),drawImage=ctx.drawImage;
+      let count=0;
+      ctx.drawImage=function(image,...args){
+        if(image===sprite&&this.shadowBlur>0)count++;
+        return drawImage.call(this,image,...args);
+      };
+      try{draw();}finally{ctx.drawImage=drawImage;}
+      return count;
+    },key);
+    assert.equal(highlightedSprites,1);
+    assert.deepEqual(await playProgress(),beforeEdit);
+    await editHintToggle.click();
+    assert(await editHintBox.isDisabled());
+    assert.equal(await page.evaluate(()=>boxHint),null);
+    await editHintToggle.click();
+    await editHintBox.press('Enter');
+    assert.equal(await page.evaluate(()=>boxHint?.group),1);
+    await wait(()=>!boxHint);
+    assert.deepEqual(await playProgress(),beforeEdit);
     await page.locator('#layers .layer[data-uid="edited"]').click();
     await page.locator('#layerFront').click();
     await page.locator('#x').fill('170');
