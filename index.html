@@ -8,7 +8,7 @@
   <div class="tabs asset-tabs"><button class="active" id="itemsTab" aria-pressed="true">Đồ vật</button><button id="bgTab" aria-pressed="false">Ảnh nền</button><button id="unusedTab" aria-pressed="false" title="Ảnh vật phẩm không xuất hiện trong bộ GDD 137 level">Chưa dùng</button><button id="levelAssetsTab" aria-pressed="false">Asset theo level</button></div>
   <div class="filters">
    <div id="assetLevelFilters" class="asset-level-filters" hidden>
-    <select id="assetLevelPack" aria-label="Bộ level"><option value="gdd">137 màn GDD</option><option value="happy">Happy Tidy Room (Lumos)</option><option value="tidy">Tidy Room Circle</option><option value="roomsort">Amochioom (Room Sort)</option><option value="roomsort-new">RoomSort New · 160 màn</option></select>
+    <select id="assetLevelPack" aria-label="Bộ level"><option value="gdd">137 màn GDD</option><option value="gdd-redraw">GDD ảnh vẽ lại · 10 màn</option><option value="happy">Happy Tidy Room (Lumos)</option><option value="tidy">Tidy Room Circle</option><option value="roomsort">Amochioom (Room Sort)</option><option value="roomsort-new">RoomSort New · 160 màn</option></select>
     <select id="assetLevelNumber" aria-label="Màn trong bộ"></select>
    </div>
    <input id="search" aria-label="Tìm asset" placeholder="Tìm tên, mã hoặc nhóm…"><select aria-label="Nhóm đồ" id="groupFilter"><option value="">Tất cả nhóm</option></select>
@@ -18,11 +18,11 @@
   <div id="resizeCatalog" class="sidebar-divider" role="separator" aria-label="Độ rộng catalog" aria-controls="assetList" aria-orientation="vertical" tabindex="0" title="Kéo để chỉnh độ rộng catalog"></div>
  </aside>
  <section class="work">
-  <div class="worktop"><div class="work-title"><div class="overline" id="editorMode">02 / XẾP LEVEL</div><input id="title" value="Màn mới" aria-label="Tên màn" maxlength="120"></div><div class="work-actions"><div class="edit-actions"><button id="undo" title="Ctrl+Z">Hoàn tác</button><button id="redo" title="Ctrl+Shift+Z hoặc Ctrl+Y">Làm lại</button><button id="center" title="Căn nền vừa chiều cao canvas">Fit</button><button id="portrait" aria-pressed="false" title="Hiện khung màn hình dọc 9:16">9:16</button><button id="grid" class="active" aria-pressed="true">Lưới</button><button id="toggleBoxes" class="active" aria-pressed="true">Hiện hộp</button><button id="placeCenter" class="primary" hidden>+ Đặt ở tâm</button></div><button id="play" class="primary">▶ Playtest</button><div class="file-actions"><button id="new">Màn mới</button><button id="library">Nhập level</button><button id="openLevelFile" title="Mở file JSON của tool hoặc Unity">Mở JSON / Unity</button><button id="download">Xuất JSON…</button><button id="unity">Xuất Unity…</button></div></div></div>
+  <div class="worktop"><div class="work-title"><div class="overline" id="editorMode">02 / XẾP LEVEL</div><input id="title" value="Màn mới" aria-label="Tên màn" maxlength="120"></div><div class="work-actions"><div class="edit-actions"><button id="undo" title="Ctrl+Z">Hoàn tác</button><button id="redo" title="Ctrl+Shift+Z hoặc Ctrl+Y">Làm lại</button><button id="marqueeSelect" aria-pressed="false" title="Kéo quét theo tâm vật phẩm (M)">Quét chọn</button><button id="center" title="Căn nền vừa chiều cao canvas">Fit</button><button id="portrait" aria-pressed="false" title="Hiện khung màn hình dọc 9:16">9:16</button><button id="grid" class="active" aria-pressed="true">Lưới</button><button id="hitArea" aria-pressed="false" title="Hiện vùng chạm và khung ảnh của món được chọn hoặc đang trỏ">Viền chạm</button><button id="legacyHit" aria-pressed="false" title="Chơi thử với collider GDD gốc, ảnh hiển thị vẫn là ảnh vẽ lại" hidden>Collider gốc</button><button id="toggleBoxes" class="active" aria-pressed="true">Hiện hộp</button><button id="placeCenter" class="primary" hidden>+ Đặt ở tâm</button></div><button id="play" class="primary">▶ Playtest</button><div class="file-actions"><button id="new">Màn mới</button><button id="library">Nhập level</button><button id="openLevelFile" title="Mở file JSON của tool hoặc Unity">Mở JSON / Unity</button><button id="download">Xuất JSON…</button><button id="unity">Xuất Unity…</button></div></div></div>
   <div class="batchbar" id="batchbar" hidden><select id="batchLevel" aria-label="Chọn màn trong bộ"></select><button id="savePack">Lưu cả bộ</button><button id="showReport">Báo cáo nhập</button></div>
   <div id="variantPreviewBar" class="variant-preview" hidden>
    <div><strong id="variantPreviewTitle"></strong><div id="variantPreviewMetrics"></div></div>
-   <div class="inline flex-wrap"><button id="variantCompare" aria-pressed="false">Xem màn gốc</button><button id="variantDiscard" class="warning">Xóa bản này</button><button id="variantSave" class="primary">Lưu bản này</button></div>
+   <div class="inline flex-wrap"><button id="variantEdit" aria-pressed="false">Edit mode</button><button id="variantCompare" aria-pressed="false">Xem màn gốc</button><button id="variantDiscard" class="warning">Xóa bản này</button><button id="variantSave" class="primary">Lưu bản này</button></div>
   </div>
   <div class="playbar" id="playbar" hidden><div class="test-controls"><button id="runBot">Chạy bot</button><button id="stepBot" hidden>Bước bot</button><button id="hintToggle" class="active" aria-pressed="true">Hint: Bật</button><button id="restart">Chơi lại</button><button id="exitPlay">Về xếp đồ</button></div></div>
   <div id="viewport" class="viewport">
@@ -34,10 +34,10 @@
  </section>
  <aside class="sidebar inspect" id="inspector">
   <div id="resizeInspector" class="sidebar-divider" role="separator" aria-label="Độ rộng bảng cấu hình" aria-controls="inspector" aria-orientation="vertical" tabindex="0" title="Kéo để chỉnh độ rộng bảng cấu hình"></div>
-  <div class="section-heading"><span>03 / CẤU HÌNH</span><h2 id="inspectHeading">Level</h2><small id="summary">0 món · 0 hộp</small><small id="referenceInfo" hidden></small></div>
+  <div class="section-heading"><span>03 / CẤU HÌNH</span><h2 id="inspectHeading">Level</h2><small id="summary">0 món · 0 hộp</small><small id="referenceInfo" hidden></small><small id="redrawInfo" hidden></small></div>
   <div class="tabs"><button id="layerTab" class="active" aria-controls="layerPanel" aria-pressed="true">Lớp đồ</button><button id="boxTab" aria-controls="boxPanel" aria-pressed="false">Hộp & luật</button><button id="generateTab" aria-controls="generatePanel" aria-pressed="false">Sinh level</button><button id="jsonTab" aria-controls="jsonPanel" aria-pressed="false">JSON</button></div>
   <div id="layerPanel" class="panel">
-   <div class="empty" id="selectionEmpty">Bấm món để chọn. Kéo từ chỗ trống để quét nhiều món.</div>
+   <div class="empty" id="selectionEmpty">Quét theo tâm món. Alt+bấm để chọn đồ ở lớp dưới.</div>
    <fieldset id="itemFields" hidden><legend id="itemTitle"></legend>
     <div class="fields"><label>X<input id="x" type="number" step="1"></label><label>Y<input id="y" type="number" step="1"></label><label>Góc °<input id="angle" type="number" step="1"></label><label>Scale X<input id="scaleX" type="number" step="0.05"></label><label>Scale Y<input id="scaleY" type="number" step="0.05"></label><label>Nhóm nhận<select id="itemGroup"></select></label></div>
    </fieldset>
@@ -52,7 +52,7 @@
     </div>
    </fieldset>
    <div class="listhead"><div><strong>Lớp trong chồng đồ</strong><br><small id="stackDepth"></small></div><button id="fitAll" class="quiet" title="Đưa toàn bộ đồ về cỡ tham chiếu, giữ vị trí, góc và lật">Cỡ gốc cả màn</button></div>
-   <small id="layerDragHelp" class="layer-drag-help" hidden>Kéo lên xuống để đổi lớp. Thả sang cụm khác để chuyển món tới cụm đó.</small>
+   <small id="layerDragHelp" class="layer-drag-help" hidden>Tích ô để chọn nhiều lớp. Kéo dòng để đổi lớp hoặc chuyển cụm.</small>
    <div class="layers" id="layers"></div>
   </div>
   <div id="boxPanel" class="panel" hidden>
@@ -99,9 +99,10 @@
   </div>
  </aside>
 </main>
+<dialog id="layerPicker" aria-labelledby="layerPickerTitle"><div class="dialog-head"><h2 id="layerPickerTitle">Đồ tại vị trí này</h2><button data-close="layerPicker" aria-label="Đóng">✕</button></div><div class="dialog-content" id="layerPickerRows"></div></dialog>
 <dialog id="editorHelp"><div class="dialog-head"><h2>Thao tác editor</h2><button data-close="editorHelp" aria-label="Đóng">✕</button></div>
  <div class="dialog-content editor-help">
-  <p><b>Chọn đồ</b> · Bấm một món hoặc kéo từ chỗ trống để quét. Giữ Shift hoặc Ctrl khi bấm để thêm/bớt. Giữ Shift khi quét để thêm vào vùng chọn. Bấm M để bật chế độ quét từ cả vùng có đồ.</p>
+  <p><b>Chọn đồ</b> · Kéo quét theo tâm món. Ctrl+bấm để thêm hoặc bỏ từng món. Ctrl+kéo từ bất kỳ đâu để đảo chọn các món trong vùng quét. Bấm M hoặc Quét chọn để chọn lại từ đầu. Alt+bấm hoặc tích ô trong bảng Lớp đồ để chọn món ở lớp dưới.</p>
   <p><b>Di chuyển và xoay</b> · Kéo món đang chọn để di chuyển cả cụm. Kéo tay xoay phía trên vùng chọn hoặc dùng [ và ]. Giữ Shift để bắt lưới 25 đơn vị khi kéo, hoặc xoay theo nấc 15°.</p>
   <p><b>Đổi cỡ</b> · Kéo một góc khung chọn để phóng to hoặc thu nhỏ, giữ tỷ lệ và cố định góc đối diện. Giữ Shift để đổi cỡ theo nấc 10%.</p>
   <p><b>Phím tắt</b> · Ctrl+A chọn tất cả, Ctrl+D nhân bản, Ctrl+C/V sao chép và dán, Delete xóa. Phím mũi tên dời 1 đơn vị, Shift + mũi tên dời 10. Ctrl+Z hoàn tác, Ctrl+Shift+Z hoặc Ctrl+Y làm lại.</p>
@@ -109,7 +110,7 @@
  </div>
 </dialog>
 <dialog id="loadDialog"><div class="dialog-head"><div><div class="overline">THƯ VIỆN LEVEL</div><h2>Nhập và chuyển level</h2></div><button data-close="loadDialog" aria-label="Đóng">✕</button></div>
- <div class="dialog-content"><section class="import-section"><h3>Bộ level trong GDD</h3><button id="allGdd" class="primary">Mở 137 màn GDD</button></section>
+ <div class="dialog-content"><section class="import-section"><h3>Bộ level trong GDD</h3><div class="inline flex-wrap"><button id="allGdd" class="primary">Mở 137 màn GDD</button><button id="allGddRedraw">GDD ảnh vẽ lại · 10 màn</button></div></section>
  <button id="resumeDraft" hidden>Mở bản nháp</button>
  <section class="import-section"><h3>Level tham chiếu</h3><div class="inline flex-wrap"><button id="allHappy">Happy Tidy Room (Lumos)</button><button id="allTidy">Tidy Room Circle</button><button id="allRoom">Amochioom (Room Sort)</button><button id="allRoomNew">RoomSort New · 160 màn</button></div></section>
  <section class="import-section"><h3>File từ game clone</h3><p>JSON, JSON.GZ hoặc ZIP chứa nhiều level. Nhập xong có thể chọn từng màn để sửa và chơi thử.</p><label class="stack">Định dạng nguồn<select id="source"><option value="auto">Tự nhận dạng</option><option value="room">RoomSort · nền gốc</option><option value="tidy">Tidy Room · nền Tidy</option><option value="happy">Happy Tidy Room</option></select></label><div id="drop" class="drop"><span>Thả file vào đây</span><div class="inline"><button id="chooseFiles" type="button">Chọn file</button><label class="button" for="folder">Chọn thư mục</label></div><input id="files" type="file" multiple accept=".json,.gz,.zip" hidden><input id="folder" type="file" webkitdirectory multiple hidden></div></section>
@@ -118,9 +119,9 @@
 <dialog id="reportDialog"><div class="dialog-head"><div><div class="overline">KẾT QUẢ</div><h2>Báo cáo chuyển level</h2></div><button data-close="reportDialog" aria-label="Đóng">✕</button></div><div class="dialog-content"><p id="reportSummary"></p><div id="reportRows"></div><button id="downloadReport">Tải báo cáo JSON</button></div></dialog>
 <dialog id="variantDialog"><div class="dialog-head"><h2>Chỉnh sửa tự động</h2><button id="closeVariants" data-close="variantDialog" aria-label="Đóng">✕</button></div>
  <div class="dialog-content">
-  <p class="generator-help">Hoán đổi vị trí có sẵn giữa đồ gần kích thước. Tool kiểm tra đường thắng và so độ khó bằng bot trước khi mở bản xem thử.</p>
+  <p class="generator-help">Hoán đổi các món gần kích thước ở những vị trí sẵn có. Bản xem trước có đường thắng đã kiểm và điểm khó ước lượng theo bot.</p>
   <div class="generator-numbers variant-settings">
-   <label class="stack">Thay đổi<select id="variantMode"><option value="both">Hộp, vị trí và lớp đồ</option><option value="boxes">Thứ tự hộp</option><option value="positions">Vị trí và cụm đồ</option><option value="layers">Lớp đồ</option></select></label>
+   <label class="stack">Thay đổi<select id="variantMode"><option value="both">Hộp, vị trí và lớp đồ</option><option value="boxes">Thứ tự hộp</option><option value="positions">Vị trí và cụm đồ</option><option value="piles">Đổi nguyên cụm nhỏ (2–4 món)</option><option value="layers">Lớp đồ</option></select></label>
    <label class="stack">Mức xáo trộn<select id="variantStrength"><option value="1">Nhẹ</option><option value="2" selected>Vừa</option><option value="3">Mạnh</option></select></label>
    <label class="stack">Độ khó so với màn gốc<select id="variantDifficulty"><option value="same">Giữ độ khó</option><option value="harder">Tăng độ khó</option><option value="easier">Giảm độ khó</option></select></label>
    <label class="stack">Tìm đường thắng<select id="variantSearch"><option value="quick">Nhanh · ~10 giây/màn</option><option value="deep" selected>Kỹ · ~28 giây/màn</option><option value="extended">Lâu hơn · ~65 giây/màn</option></select></label>
@@ -139,6 +140,8 @@
 <script defer src="./data/asset-names.js"></script>
 <script defer src="./data/background-names.js"></script>
 <script defer src="./data/gdd-tidy-art.js"></script>
+<script defer src="./data/gdd-redraw-items.js"></script>
+<script defer src="./data/gdd-redraw-backgrounds.js"></script>
 <script defer src="./data/roomsort-new-catalog.js"></script>
 <script defer src="./data/surface-rails.js"></script>
 <script defer src="./data/levels.js"></script>

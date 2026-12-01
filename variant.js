@@ -3,9 +3,21 @@ const TidyVariant = (() => {
   const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
   const boxId = box => `${box.group}:${box.count}`;
   const queue = boxes => {
-    const ids = boxes.map(boxId);
-    return [...ids.slice(0,2).sort(), ...ids.slice(2)].join(',');
+    const ids=boxes.map(boxId);
+    return [...ids.slice(0,2).sort(),...ids.slice(2)].join(',');
   };
+  function changedBoxSlots(before,after){
+    // Count the first two slots as a set with multiplicity: both boxes open together.
+    const opening=before.slice(0,2).map(boxId);
+    let changes=0;
+    for(const box of after.slice(0,2)){
+      const index=opening.indexOf(boxId(box));
+      if(index<0)changes++;
+      else opening.splice(index,1);
+    }
+    for(let i=2;i<after.length;i++)if(boxId(before[i])!==boxId(after[i]))changes++;
+    return changes;
+  }
   const signature = level => JSON.stringify([layoutKey(level.items), sorted(level.items).map(i => i.group), queue(level.boxes)]);
   const pick = (choices, random) => choices[Math.floor(random() * choices.length)];
   const profiles = {
@@ -74,11 +86,17 @@ const TidyVariant = (() => {
     return Math.hypot(x-dx*t,y-dy*t)<1.2*Math.max(extent.hx,extent.hy);
   }
 
-  function placementRules(source,template) {
+  function placementRules(source,template,rails) {
     const zones=template.zones.map(z=>z.points.map(p=>TidyGenerator.toWorld(p,source.background)));
     const edges=template.edges.map(e=>({asset:e.asset,frame:TidyGenerator.edgeFrame(
       e.points.map(p=>TidyGenerator.toWorld(p,source.background)))}));
     const extents=new Map(source.items.map(it=>[it.uid,spriteFootprint(it)]));
+    const order=sorted(source.items);
+    const inferred=new Map(rails.flatMap(([index,points])=>{
+      const item=order[index],frame=TidyGenerator.edgeFrame(points);
+      // Use a bundled rail only while the item still sits at that edge.
+      return item&&atEdge(item,frame)?[[item.uid,frame]]:[];
+    }));
     const anchors=new Map(source.items.map(it=>[it.uid,zones.filter(z=>inZone(it,z))]));
     const locked=new Set(),mounts=new Map(),protectedLayers=new Set();
     for(const it of source.items){
@@ -90,20 +108,102 @@ const TidyVariant = (() => {
         .map(e=>({frame:e.frame,attachment:atEdge(it,e.frame)}))
         .filter(e=>e.attachment)
         .sort((a,b)=>Math.abs(a.attachment.drop-.16)-Math.abs(b.attachment.drop-.16));
-      if(choices.length||bakedPose)mounts.set(it.uid,{pose:bakedPose,frame:choices[0]?.frame});
+      if(choices.length||bakedPose)mounts.set(it.uid,{pose:bakedPose,frame:choices[0]?.frame??inferred.get(it.uid)});
       else locked.add(it.uid);
     }
-    return {extents,anchors,locked,mounts,protectedLayers};
+    return {extents,zones,anchors,locked,mounts,protectedLayers};
   }
 
-  function moveLayout(source,profile,rules,random,guided) {
+  function smallPiles(items,masks,rules) {
+    const stacks=stackLayers(items,masks);
+    const groups=new Map();
+    for(const item of items){
+      const key=stacks.get(item.uid).stack;
+      if(!groups.has(key))groups.set(key,[]);
+      groups.get(key).push(item);
+    }
+    const complete=[...groups.values()].filter(pile=>pile.length>=2&&pile.length<=4);
+    const candidates=[...complete];
+    const indices=new Map(items.map((item,i)=>[item.uid,i]));
+    for(const top of items){
+      const chain=[top];
+      for(let lower=stacks.get(top.uid).below;lower&&chain.length<4;lower=stacks.get(lower.uid).below){
+        chain.unshift(lower);
+        candidates.push([...chain]);
+      }
+    }
+    const seen=new Set();
+    return candidates.filter(pile=>{
+      const key=pile.map(it=>indices.get(it.uid)).join(',');
+      if(seen.has(key)||pile.some(it=>rules.protectedLayers.has(it.uid)))return false;
+      seen.add(key);return true;
+    }).map(items=>{
+      const bounds=items.map(TidyGame.itemBounds);
+      const left=Math.min(...bounds.map(b=>b.left)),right=Math.max(...bounds.map(b=>b.right));
+      const bottom=Math.min(...bounds.map(b=>b.bottom)),top=Math.max(...bounds.map(b=>b.top));
+      const x=(left+right)/2,y=bottom;
+      return {items,x,y,width:right-left,height:top-bottom,complete:complete.includes(items),appearance:JSON.stringify(items.map(it=>
+        [it.asset,it.group,Math.round(it.x-x),Math.round(it.y-y),it.width,it.height,it.angle,it.scaleX,it.scaleY]))};
+    });
+  }
+
+  function swapPiles(source,rules,piles,random,goal) {
+    const live=new Map(source.items.map(it=>[it.uid,it])),moved=new Set();
+    const {background}=source,{extents,zones,anchors}=rules;
+    let count=0;
+    const options=shuffled(piles,random).sort((a,b)=>Number(b.complete)-Number(a.complete));
+    for(const [i,a] of options.entries()){
+      if(moved.size>=goal)break;
+      if(a.items.some(it=>moved.has(it.uid)))continue;
+      for(const b of options.slice(i+1)){
+        if(b.items.some(it=>moved.has(it.uid)||a.items.includes(it))||a.appearance===b.appearance)continue;
+        const dx=b.x-a.x,dy=b.y-a.y,span=Math.max(a.width,b.width,a.height,b.height);
+        const distance=Math.hypot(dx,dy);
+        if(Math.max(a.width/b.width,b.width/a.width,a.height/b.height,b.height/a.height)>1.40||
+          distance<span*.65||distance>span*3.3)continue;
+        const sameSize=a.items.length===b.items.length;
+        const place=(from,to,dx,dy)=>from.items.map((it,j)=>({
+          item:{...it,x:it.x+dx,y:it.y+dy,layer:sameSize?to.items[j].layer:it.layer},
+          replaced:sameSize?to.items[j]:null,
+        }));
+        const nextA=place(a,b,dx,dy),nextB=place(b,a,-dx,-dy);
+        const next=[...nextA,...nextB],moving=new Set(next.map(({item})=>item.uid));
+        const outside=[...live.values()].filter(it=>!moving.has(it.uid));
+        const valid=(pile,otherPile)=>pile.every(({item,replaced})=>{
+          if(!fitsBackground(background,item))return false;
+          if(zones.some(zone=>inZone(item,zone)!==anchors.get(item.uid).includes(zone)))return false;
+          if(otherPile.some(other=>overlap(item,other.item,extents)>.08))return false;
+          let excess=0;
+          for(const other of outside){
+            const after=overlap(item,other,extents);
+            if(after<=.08)continue;
+            const before=replaced?overlap(replaced,other,extents):0;
+            if((rules.protectedLayers.has(other.uid)||moved.has(other.uid))&&after>before+.02)return false;
+            if(after>=.86&&after>before+.18)return false;
+            excess+=Math.max(0,after-before-.06);
+            if(excess>.24)return false;
+          }
+          return true;
+        });
+        if(!valid(nextA,nextB)||!valid(nextB,nextA))continue;
+        for(const {item} of next){live.set(item.uid,item);moved.add(item.uid);}
+        count+=2;
+        break;
+      }
+    }
+    return {live,moved,count};
+  }
+
+  function moveLayout(source,profile,rules,random,strategy,piles) {
     const {extents,anchors,locked,mounts}=rules,room=source.background;
-    const live=new Map(source.items.map(it=>[it.uid,it])), moved=new Set();
     const goal=Math.ceil(source.items.length*profile.positions);
     const available=shuffled(source.items.filter(it=>!locked.has(it.uid)),random);
+    const guided=strategy==='group',keepSlot=strategy!=='free';
     const partners=new Map(available.map(it=>[it.uid,[]]));
-    let clusters=0,clusterItems=0,draped=0;
     const clusterGoal=Math.ceil(goal*profile.clusters);
+    const {live,moved,count:wholeClusters}=swapPiles(source,rules,piles,random,clusterGoal);
+    const wholeIds=new Set(moved);
+    let clusters=0,clusterItems=moved.size,draped=0;
 
     function compatible(a,b) {
       if(a.asset===b.asset&&a.group===b.group&&a.angle===b.angle&&
@@ -118,15 +218,16 @@ const TidyVariant = (() => {
           || Math.sign(a.scaleX)!==Math.sign(b.scaleX)||Math.sign(a.scaleY)!==Math.sign(b.scaleY))return false;
         const {frame:edgeA}=mountA,{frame:edgeB}=mountB;
         if(edgeA||edgeB){
-          if(!edgeA||!edgeB||angleDistance(edgeA.angle,edgeB.angle)>12)return false;
-          if(!atEdge({...a,x:b.x,y:b.y},edgeB)||!atEdge({...b,x:a.x,y:a.y},edgeA))return false;
-        }else if(angleDistance(a.angle,b.angle)>8)return false;
+          if(edgeA&&!atEdge({...b,x:a.x,y:a.y},edgeA))return false;
+          if(edgeB&&!atEdge({...a,x:b.x,y:b.y},edgeB))return false;
+        }
+        if(angleDistance(a.angle,b.angle)>8)return false;
       }
       const from=anchors.get(a.uid),to=anchors.get(b.uid);
-      if(!mountA?.frame&&(from.length||to.length)&&!from.some(zone=>to.includes(zone)))return false;
+      if(!(mountA?.frame&&mountB?.frame)&&(from.length||to.length)&&!from.some(zone=>to.includes(zone)))return false;
       const distance=Math.hypot(a.x-b.x,a.y-b.y),larger=Math.max(A.size,B.size);
       return distance>=Math.max(larger*.67,Math.min(room.width,room.height)*.022)
-        &&(mountA?.frame||from.length||distance<=larger*3.3)
+        &&(mountA?.frame&&mountB?.frame||from.length||distance<=larger*3.3)
         &&fitsBackground(room,{...a,x:b.x,y:b.y})&&fitsBackground(room,{...b,x:a.x,y:a.y});
     }
     for(const [i,a] of available.entries())for(let j=i+1;j<available.length;j++){
@@ -135,15 +236,27 @@ const TidyVariant = (() => {
       partners.get(a.uid).push(b);partners.get(b.uid).push(a);
     }
 
+    if(strategy==='slot'){
+      available.sort((a,b)=>partners.get(a.uid).length-partners.get(b.uid).length);
+      for(const [uid,choices] of partners){
+        const group=live.get(uid).group;
+        choices.sort((a,b)=>Number(b.group===group)-Number(a.group===group));
+      }
+    }
+
     function exchange(pairs) {
       const swaps=pairs.flatMap(([a,b])=>[[a,b],[b,a]]);
-      const replaced=new Map(swaps.map(([a,b])=>[b.uid,{...a,x:b.x,y:b.y,layer:guided||mounts.has(a.uid)?b.layer:a.layer}]));
+      const replaced=new Map(swaps.map(([a,b])=>[b.uid,{...a,x:b.x,y:b.y,layer:keepSlot||mounts.has(a.uid)?b.layer:a.layer}]));
       for(const [,anchor] of swaps){
         const incoming=replaced.get(anchor.uid);
         let addedOverlap=0;
         for(const other of live.values()){
           if(other.uid===anchor.uid)continue;
-          const next=overlap(incoming,replaced.get(other.uid)??other,extents);
+          const occupant=replaced.get(other.uid)??other;
+          const next=overlap(incoming,occupant,extents);
+          if(wholeIds.has(occupant.uid)&&next>.08)return false;
+          if(rules.protectedLayers.has(occupant.uid)&&!mounts.has(incoming.uid)&&next>.04&&
+            (incoming.layer>occupant.layer)!==(anchor.layer>other.layer))return false;
           if(next<.14)continue;
           const before=overlap(anchor,other,extents);
           if(next>=.86&&next-before>.24)return false;
@@ -197,17 +310,17 @@ const TidyVariant = (() => {
         if(!moved.has(b.uid)&&exchange([[a,b]]))break;
       }
     }
-    return {items:source.items.map(it=>live.get(it.uid)),positions:moved.size,clusters,draped};
+    return {items:source.items.map(it=>live.get(it.uid)),positions:moved.size,clusters,draped,wholeClusters,wholeIds};
   }
 
-  function reorderBoxes(boxes, swaps, random) {
+  function reorderBoxes(boxes, swaps, random, span=3, first=0) {
     const result = [...boxes];
     const used = new Set();
     for (let n = 0; n < swaps; n++) {
       const candidates = [];
-      for (let a = 0; a < result.length; a++) {
+      for (let a = first; a < result.length; a++) {
         if (used.has(a)) continue;
-        for (let b = Math.max(a+1,2); b < Math.min(result.length,a+4); b++) {
+        for (let b = Math.max(a+1,2); b < Math.min(result.length,a+span+1); b++) {
           if (!used.has(b) && boxId(result[a]) !== boxId(result[b])) candidates.push([a,b]);
         }
       }
@@ -222,8 +335,8 @@ const TidyVariant = (() => {
   function reorderItems(order, pairs, swaps, random) {
     const result = [...order], altered = new Set();
     for (let n = 0; n < swaps; n++) {
-      const options = pairs.filter(([a,b]) => !altered.has(a) && !altered.has(b) &&
-        result.indexOf(a) < result.indexOf(b));
+      const index=new Map(result.map((item,i)=>[item,i]));
+      const options=pairs.filter(([a,b])=>!altered.has(a)&&!altered.has(b)&&index.get(a)<index.get(b));
       if (!options.length) break;
       const [lower,upper] = pick(options,random);
       result.splice(result.indexOf(upper),1);
@@ -244,6 +357,17 @@ const TidyVariant = (() => {
     return result;
   }
 
+  function overlappingPairs(order,masks,protectedLayers) {
+    const stacks=stackLayers(order,masks);
+    const sections=layerSections(order,protectedLayers);
+    return order.flatMap(upper=>{
+      const lower=stacks.get(upper.uid).below;
+      if(!lower||!sections.has(upper.uid)||sections.get(lower.uid)!==sections.get(upper.uid))return [];
+      return lower.group!==upper.group||lower.asset!==upper.asset||lower.x!==upper.x||lower.y!==upper.y
+        ?[[lower,upper]]:[];
+    });
+  }
+
   function tryRoute(board, masks, path) {
     return path && TidyGenerator.verifyRoute(board.level,masks,board.level.boxes,path,board.cache);
   }
@@ -259,7 +383,7 @@ const TidyVariant = (() => {
       return game.state==='win';
     };
     if(!playable(sourceBoxes))return null;
-    const boxes=[...sourceBoxes],positions=()=>boxes.filter((box,i)=>boxId(box)!==boxId(sourceBoxes[i])).length;
+    const boxes=[...sourceBoxes],positions=()=>changedBoxSlots(sourceBoxes,boxes);
     const pairs=sourceBoxes.flatMap((_,i)=>[i+1,i+2,i+3].filter(j=>j>=2&&j<sourceBoxes.length).map(j=>[i,j]));
     for(const [i,j] of shuffled(pairs,random).slice(0,32)){
       if(boxId(boxes[i])===boxId(boxes[j]))continue;
@@ -271,27 +395,48 @@ const TidyVariant = (() => {
     }
     return null;
   }
-  const difficultyTrials=[
-    {policy:'visible',seed:41},{policy:'visible',seed:43},
-    {policy:'chain',seed:41},{policy:'chain',seed:43},
-    {policy:'branch',seed:41},{policy:'branch',seed:43},
-  ];
+  // Run the same policies and seeds on both layouts. Search for a proof separately.
+  const trialPanels=[[41,43,173,1709],[91,257,521,4031]].map(seeds=>
+    ['casual','visible','chain','branch'].flatMap(policy=>seeds.map(seed=>({policy,seed}))));
 
   function measureDifficulty(bot){
-    let sum=0,won=0;
-    for(const trial of difficultyTrials){
-      const result=bot.run(trial),size=bot.groups.length;
-      const pressure=.6*result.waits/size+.4*result.tight/size;
-      sum+=.45*(1-result.picked/size)+.22*Number(!result.won)+.20*result.peak/5+.13*pressure;
-      won+=Number(result.won);
-    }
-    return {score:Math.round(sum/difficultyTrials.length*1000)/10,won,trials:difficultyTrials.length};
+    let won=0,peak=0,trials=0;
+    const panels=trialPanels.map(scenarios=>{
+      let sum=0;
+      for(const trial of scenarios){
+        const result=bot.run(trial),size=bot.groups.length;
+        const pressure=.6*result.waits/size+.4*result.tight/size;
+        sum+=.45*(1-result.picked/size)+.22*Number(!result.won)+.20*result.peak/5+.13*pressure;
+        won+=Number(result.won);
+        peak+=result.peak;
+      }
+      trials+=scenarios.length;
+      return sum*100/scenarios.length;
+    });
+    const score=panels.reduce((a,b)=>a+b,0)/panels.length;
+    return {score:Math.round(score*10)/10,won,trials,meanPeak:Math.round(10*peak/trials)/10,panels};
   }
 
-  function matchesDifficulty(target,delta){
-    if(target==='harder')return delta>=3;
-    if(target==='easier')return delta<=-3;
-    return Math.abs(delta)<=7;
+  function guidedRoute(bot,guide,weight){
+    const ranks=new Map(guide.map((uid,i)=>[uid,i]));
+    let state=bot.initial;
+    const path=[];
+    while(bot.choices(state)){
+      const moves=bot.rank(state,null,true);
+      const score=move=>move.score+weight/(1+Math.max(0,ranks.get(move.uid)-state.picked)/8);
+      const best=moves.reduce((a,b)=>score(b)>score(a)?b:a);
+      path.push(best.uid);
+      state=bot.tap(state,best.uid);
+    }
+    return bot.won(state)?path:null;
+  }
+
+  function difficultyDistance(target,{baseline,measured,delta}){
+    const winChange=measured.won-baseline.won;
+    const panels=measured.panels.map((value,i)=>value-baseline.panels[i]);
+    if(target==='harder')return Math.max(0,3-delta,-2-Math.min(...panels))+Math.max(0,winChange-4);
+    if(target==='easier')return Math.max(0,3+delta,Math.max(...panels)-2)+Math.max(0,-winChange-4);
+    return Math.max(0,Math.abs(delta)-7,...panels.map(value=>Math.abs(value)-9))+Math.max(0,Math.abs(winChange)-8);
   }
 
   // Choose the next existing box when a slot opens, using the current room and tray.
@@ -301,6 +446,7 @@ const TidyVariant = (() => {
     game.cache=cache;
     for(const [i] of game.items.entries())for(const {j} of game.coverData(i).covers)below[j].push(i);
     const free=new Set([...game.room].filter(i=>!game.covered(i)));
+    const rankByItem=priorities?new Map(priorities.map((i,rank)=>[i,rank])):null;
     game.assign=function(slot){
       const ready=new Map(),waiting=new Map();
       for(const i of free){
@@ -343,7 +489,7 @@ const TidyVariant = (() => {
         if(slot<0&&!canWait)continue;
         const box=game.boxes[slot],order=box&&game.order(box);
         const unlocks=below[i].filter(j=>game.room.has(j)&&!free.has(j)&&wanted.has(game.items[j].group)).length;
-        const rank=priorities?.indexOf(i)??-1;
+        const rank=rankByItem?.get(i)??-1;
         const score=(order?20+5/(order.count-box.count):0)+unlocks*3+(rank<0?0:12*(1-rank/game.items.length))+random();
         options.push({i,score});
       }
@@ -363,13 +509,15 @@ const TidyVariant = (() => {
   }
 
   async function make(source, masks, {
-    mode = 'both', strength = 2, template = {zones:[],edges:[]}, exclude = new Set(),
+    mode = 'both', strength = 2, template = {zones:[],edges:[]}, rails = [], exclude = new Set(),
     difficulty = 'same', effort = 'deep', stopped = () => false, progress = () => {}, random = Math.random,
   } = {}) {
     Offline.validate(source,true);
-    const changeBoxes=mode==='both'||mode==='boxes';
+    const canReorderBoxes=source.boxes.length>=3&&new Set(source.boxes.map(box=>box.group)).size>=2;
+    const changeBoxes=mode==='boxes'||mode==='both'&&canReorderBoxes;
     const changeLayers=mode==='both'||mode==='layers';
-    const changePositions=mode==='both'||mode==='positions';
+    const onlyPiles=mode==='piles';
+    const changePositions=mode==='both'||mode==='positions'||onlyPiles;
     const profile=profiles[strength]??profiles[2];
     const budget=searchProfiles[effort]??searchProfiles.deep;
     const started=performance.now(),deadline=started+budget.time;
@@ -379,25 +527,18 @@ const TidyVariant = (() => {
     const order = sorted(source.items), originalQueue = queue(source.boxes);
     const sourceBoard=new Playtest(source,masks);
     const tried = new Set([...exclude,signature(source)]);
-    const initialPairs=[];
-    const rules=changePositions||changeLayers?placementRules(source,template):null;
+    const rules=changePositions||changeLayers?placementRules(source,template,rails):null;
     const polygonSamples=new WeakMap();
-    const minimumPositions=changePositions?Math.ceil(order.length*profile.positions):0;
+    const minimumPositions=onlyPiles?4:changePositions?Math.ceil(order.length*profile.positions):0;
+    const piles=onlyPiles||mode==='both'?smallPiles(order,masks,rules):[];
+    const pileGoal=onlyPiles?Math.ceil(new Set(piles.flatMap(pile=>pile.items.map(it=>it.uid))).size*profile.positions):0;
+    if(onlyPiles&&piles.length<2)return {reason:'Cần hai cụm, mỗi cụm có 2–4 món xếp chồng và nằm ngoài mép vắt.'};
     const boxSwaps=changeBoxes?Math.max(1,Math.ceil(source.boxes.length*profile.boxes/2)):0;
-    if (changeBoxes && (source.boxes.length < 3 || new Set(source.boxes.map(box => box.group)).size < 2))
+    if(mode==='boxes'&&!canReorderBoxes)
       return {reason:'Cần ít nhất ba hộp và có hộp khác nhau để đổi lượt mở.'};
-    if(changeLayers){
-      const stacks=stackLayers(order,masks);
-      const sections=layerSections(order,rules.protectedLayers);
-      for(const upper of order){
-        const lower=stacks.get(upper.uid).below;
-        if(lower&&sections.has(upper.uid)&&sections.get(lower.uid)===sections.get(upper.uid)&&
-          (lower.group!==upper.group||lower.asset!==upper.asset||
-          lower.x!==upper.x||lower.y!==upper.y))initialPairs.push([lower.uid,upper.uid]);
-      }
-      if(!initialPairs.length&&mode==='layers')return {reason:'Không có cặp chồng đồ phù hợp để đổi lớp mà vẫn giữ lớp đồ vắt.'};
-    }
-    const varyLayers=changeLayers&&initialPairs.length>0;
+    const initialPairs=changeLayers?overlappingPairs(order,masks,rules.protectedLayers):[];
+    if(!initialPairs.length&&mode==='layers')
+      return {reason:'Không có cặp chồng đồ phù hợp để đổi lớp mà vẫn giữ lớp đồ vắt.'};
     report('baseline',0,0);
     await nextFrame();
     if(stopped())return {cancelled:true};
@@ -415,20 +556,25 @@ const TidyVariant = (() => {
       return {reason:`Điểm khó của màn gốc đã ở mức ${baseline.score}/100. Bot chưa thể xác nhận mức giảm 3 điểm.`};
     const promising = [];
     let nearest=null;
+    let nearestEntry=null;
     const finish = (entry,path,proof) => {
       const {doc, stats} = entry;
       const measured=measureDifficulty(entry.bot??TidyBot.fromPlaytest(entry.board));
       const delta=Math.round((measured.score-baseline.score)*10)/10;
-      const distance=d=>difficulty==='harder'?Math.max(0,3-d):difficulty==='easier'?Math.max(0,3+d):Math.abs(d);
+      const comparison={baseline,measured,delta};
+      const distance=difficultyDistance(difficulty,comparison);
       Offline.validate(doc,true);
       Offline.attachProof(doc,path);
-      const result={doc,...stats,peak:proof.peak,difficulty:{baseline,measured,delta}};
-      if(matchesDifficulty(difficulty,delta))return result;
-      if(!nearest||distance(delta)<distance(nearest.difficulty.delta))nearest=result;
+      const result={doc,...stats,peak:proof.peak,difficulty:comparison};
+      if(distance===0)return result;
+      if(!nearest||distance<difficultyDistance(difficulty,nearest.difficulty)){
+        nearest=result;
+        nearestEntry=entry;
+      }
       return null;
     };
     let largestMove=0,mostBoxChanges=0;
-    const countBoxChanges=boxes=>boxes.filter((b,i)=>boxId(b)!==boxId(source.boxes[i])).length;
+    const countBoxChanges=boxes=>changedBoxSlots(source.boxes,boxes);
     const minBoxChanges=Math.max(2,Math.ceil(boxSwaps*1.5));
     for (let attempt = 0; attempt < budget.layouts; attempt++) {
       await nextFrame();
@@ -440,18 +586,34 @@ const TidyVariant = (() => {
       mostBoxChanges=Math.max(mostBoxChanges,boxPositions);
       if (changeBoxes && queue(boxes) === originalQueue) continue;
       if(changeBoxes&&boxPositions<minBoxChanges)continue;
-      const laterAttempt=changePositions&&attempt>=4;
-      const guided=changePositions&&attempt%3===1;
-      const moved=changePositions?moveLayout(source,profile,rules,random,guided):{items:source.items,positions:0,clusters:0,draped:0};
+      const strategy=changePositions?['free','group','slot','free'][attempt%4]:'free';
+      let moved={items:source.items,positions:0,clusters:0,draped:0};
+      if(onlyPiles){
+        const goal=Math.max(4,pileGoal);
+        const {live,moved:ids,count}=swapPiles(source,rules,piles,random,goal);
+        moved={...moved,items:[...live.values()],positions:ids.size,wholeClusters:count};
+      }else if(changePositions){
+        moved=moveLayout(source,profile,rules,random,strategy,attempt%4===3?piles:[]);
+      }
       largestMove=Math.max(largestMove,moved.positions);
       if(moved.positions<minimumPositions)continue;
       const movedOrder=sorted(moved.items);
-      const indexed=new Map(movedOrder.map(it=>[it.uid,it]));
-      const movedSections=guided?layerSections(movedOrder,rules.protectedLayers):null;
-      const pairs=initialPairs.map(([a,b])=>[indexed.get(a),indexed.get(b)])
-        .filter(([a,b])=>a.layer<b.layer&&(!movedSections||movedSections.get(a.uid)===movedSections.get(b.uid))
-          &&(!changePositions||overlap(a,b,rules.extents)>=.12));
-      const layerSwaps=Math.max(1,Math.ceil(pairs.length*profile.layers*(laterAttempt?.65:1)));
+      let pairs=initialPairs;
+      if(changePositions&&changeLayers){
+        const protectedLayers=new Set([...rules.protectedLayers,...moved.wholeIds]);
+        if(strategy==='slot')pairs=overlappingPairs(movedOrder,masks,protectedLayers);
+        else{
+          const orderById=new Map(movedOrder.map((it,i)=>[it.uid,i]));
+          const sections=layerSections(movedOrder,protectedLayers);
+          pairs=initialPairs.map(([a,b])=>[movedOrder[orderById.get(a.uid)],movedOrder[orderById.get(b.uid)]])
+            .filter(([a,b])=>orderById.get(a.uid)<orderById.get(b.uid)&&sections.has(a.uid)&&
+              sections.get(a.uid)===sections.get(b.uid)&&overlap(a,b,rules.extents)>=.12);
+        }
+      }
+      const varyLayers=pairs.length>0;
+      // Disrupt fewer stacks when trying to reuse the original winning route.
+      const fraction=strategy!=='free'&&mode==='both' ? .38 : attempt>=4 ? .65 : 1;
+      const layerSwaps=Math.max(1,Math.ceil(pairs.length*profile.layers*fraction));
       const items = varyLayers ? reorderItems(movedOrder,pairs,layerSwaps,random) : movedOrder;
       const layerIndex = new Map(sorted(items).map((it,i) => [it.uid,i]));
       const inverted=pairs.filter(([a,b])=>layerIndex.get(a.uid)>layerIndex.get(b.uid));
@@ -465,9 +627,9 @@ const TidyVariant = (() => {
       const changed=inverted.filter(([a,b])=>board.coverData(layerIndex.get(b.uid)).covers
         .some(c=>c.j===layerIndex.get(a.uid)));
       const layerPairs=changed.length,layerItems=new Set(changed.flat().map(it=>it.uid)).size;
-      const minLayerItems=Math.min(initialPairs.length+1,Math.max(2,Math.ceil(order.length*profile.layers*.4)));
+      const minLayerItems=Math.min(pairs.length+1,layerSwaps*2,Math.max(2,Math.ceil(order.length*profile.layers*.4)));
       if(varyLayers&&(layerPairs<Math.max(1,Math.floor(layerSwaps*.5))||layerItems<minLayerItems))continue;
-      const stats={positions:moved.positions,clusters:moved.clusters,draped:moved.draped,
+      const stats={positions:moved.positions,clusters:moved.clusters,wholeClusters:moved.wholeClusters,draped:moved.draped,
         pinned:(rules?.protectedLayers.size??0)-moved.draped,boxPositions,layerPairs,layerItems};
       const entry = {doc,stats,board};
       const slotItems=new Map(movedOrder.map(it=>[originalSlots.get(`${it.x},${it.y},${it.layer}`),it.uid]));
@@ -477,7 +639,7 @@ const TidyVariant = (() => {
         const result=finish(entry,path,proof);
         if(result)return result;
       }
-      const slotPath=guided&&originalRoute&&slotItems.size===order.length&&!slotItems.has(undefined)
+      const slotPath=originalRoute&&slotItems.size===order.length&&!slotItems.has(undefined)
         ?originalRoute.map(i=>layerIndex.get(slotItems.get(i))):null;
       if(slotPath){
         proof=tryRoute(board,masks,slotPath);
@@ -486,25 +648,27 @@ const TidyVariant = (() => {
           if(result)return result;
         }
       }
-      if(changeBoxes&&slotPath){
-        const safe=reorderWithProof(board,masks,source.boxes,slotPath,minBoxChanges,random);
+      const guide=slotPath??path;
+      if(changeBoxes&&guide){
+        const safe=reorderWithProof(board,masks,source.boxes,guide,minBoxChanges,random);
         if(safe&&queue(safe)!==originalQueue){
           const revised={...doc,boxes:safe},safeKey=signature(revised);
           if(!tried.has(safeKey)){
             tried.add(safeKey);
-            const proof=TidyGenerator.verifyRoute(revised,masks,safe,slotPath,board.cache);
+            const proof=TidyGenerator.verifyRoute(revised,masks,safe,guide,board.cache);
             if(proof){
               const candidate=new Playtest(revised,masks);
               candidate.cache=board.cache;
-              const result=finish({doc:revised,board:candidate,stats:{...stats,boxPositions:countBoxChanges(safe)}},slotPath,proof);
+              const result=finish({doc:revised,board:candidate,stats:{...stats,boxPositions:countBoxChanges(safe)}},guide,proof);
               if(result)return result;
             }
           }
         }
       }
-      if(changePositions&&changeBoxes){
-        const variants=[[boxes,.2,null],[source.boxes,.75,null]];
-        if(guided&&slotPath)variants.push([source.boxes,.4,slotPath]);
+      if(changeBoxes){
+        const variants=strategy==='group'||strategy==='slot'
+          ?[[source.boxes,3,guide],[boxes,1.5,guide],[boxes,.2,null]]
+          :[[boxes,.2,null],[source.boxes,.75,null],[source.boxes,2,guide]];
         for(const [preferred,bias,priorities] of variants){
           const adapted=adaptQueue(doc,masks,preferred,board.cache,random,bias,priorities);
           if(!adapted||queue(adapted.doc.boxes)===originalQueue)continue;
@@ -531,9 +695,41 @@ const TidyVariant = (() => {
         const result=finish({...entry,bot},path,proof);
         if(result)return result;
       }else{
-        promising.push({...entry,bot,run});
+        promising.push({...entry,bot,run,guide});
         promising.sort((a,b)=>b.run.picked-a.run.picked||a.run.peak-b.run.peak);
         if(promising.length>budget.finalists)promising.pop();
+      }
+    }
+    if(nearest&&changeBoxes){
+      const count=budget.finalists*3+3;
+      for(let attempt=0;attempt<count&&performance.now()<layoutDeadline;attempt++){
+        report('queue',attempt+1,count);
+        await nextFrame();
+        if(stopped())return {cancelled:true};
+        const {doc,stats,board}=nearestEntry;
+        const guide=Offline.proofRoute(doc);
+        const preferOriginal=attempt%3===0;
+        const preferred=preferOriginal?source.boxes:doc.boxes;
+        const shift=Math.max(1,Math.ceil(boxSwaps*(attempt%2 ? .5 : 1)));
+        const boxes=reorderBoxes(preferred,shift,random,attempt%2?3:6,attempt%3===1?2:0);
+        const accept=(candidate,path)=>{
+          const boxPositions=countBoxChanges(candidate.boxes);
+          if(boxPositions<minBoxChanges||queue(candidate.boxes)===originalQueue)return null;
+          const key=signature(candidate);
+          if(tried.has(key))return null;
+          tried.add(key);
+          const candidateBoard=new Playtest(candidate,masks);
+          candidateBoard.cache=board.cache;
+          const replay=tryRoute(candidateBoard,masks,path);
+          return replay?finish({doc:candidate,stats:{...stats,boxPositions},board:candidateBoard},path,replay):null;
+        };
+        const result=accept({...doc,boxes},guide);
+        if(result)return result;
+        const adapted=adaptQueue(doc,masks,boxes,board.cache,random,preferOriginal?3:1.7,guide);
+        if(adapted){
+          const tuned=accept(adapted.doc,adapted.path);
+          if(tuned)return tuned;
+        }
       }
     }
     for (const [i,entry] of promising.entries()) {
@@ -542,7 +738,18 @@ const TidyVariant = (() => {
       if (stopped()) return {cancelled:true};
       const targets=promising.length-i;
       const passDeadline=performance.now()+Math.max(0,deadline-performance.now())/targets;
-      const {bot,run}=entry,attempts=[];
+      const {bot,run,guide}=entry,attempts=[];
+      if(guide){
+        for(const weight of [2,9]){
+          const path=guidedRoute(bot,guide,weight);
+          const proof=tryRoute(entry.board,masks,path);
+          if(proof){
+            const result=finish(entry,path,proof);
+            if(result)return result;
+            break;
+          }
+        }
+      }
       if(budget.finalists>1&&!run.won&&run.picked>order.length*.65){
         const prefix=run.path.slice(0,-Math.max(12,Math.ceil(run.picked*.12)));
         if(prefix.length){
@@ -574,7 +781,7 @@ const TidyVariant = (() => {
         }
       }
     }
-    if(!nearest&&changeBoxes&&changePositions&&promising.length){
+    if(!nearest&&changeBoxes&&changePositions&&promising.length&&performance.now()<deadline){
       report('repack',1,1);
       await nextFrame();
       if(stopped())return {cancelled:true};
@@ -602,10 +809,12 @@ const TidyVariant = (() => {
       }
     }
     if(nearest){
-      const {delta}=nearest.difficulty;
-      return {fallback:nearest,reason:`Có bản chơi thắng, nhưng chưa đạt độ khó đã chọn. Điểm gốc ${baseline.score}/100, bản gần nhất chênh ${delta>0?'+':''}${delta} điểm.`};
+      const {delta,measured}=nearest.difficulty;
+      return {fallback:nearest,reason:`Có bản đã kiểm đường thắng. Điểm khó chênh ${delta>0?'+':''}${delta} và số lượt bot thắng ${baseline.won} → ${measured.won}/${measured.trials}. Hãy xem thử trước khi lưu.`};
     }
     if(promising.length)return {reason:expired?'Hết thời gian tìm. Chưa xác minh được đường thắng ở mức thay đổi đã chọn.':'Chưa xác minh được đường thắng ở mức thay đổi đã chọn.'};
+    if(onlyPiles&&largestMove<minimumPositions)
+      return {reason:'Chưa có hai cụm tương đương có thể đổi chỗ trong vùng đặt và đủ khoảng trống quanh cụm.'};
     if(largestMove<minimumPositions)
       return {reason:`Chỉ hoán đổi được ${largestMove}/${minimumPositions} món gần cỡ nhau. Thử mức xáo trộn thấp hơn.`};
     if(changeBoxes&&mostBoxChanges<minBoxChanges)

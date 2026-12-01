@@ -75,7 +75,7 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     assert.equal(await usedBook.count(),1);
     await page.locator('#search').clear();
     await page.locator('#levelAssetsTab').click();
-    for(const [pack,count] of [['gdd',137],['happy',65],['tidy',100],['roomsort',139],['roomsort-new',160]]){
+    for(const [pack,count] of [['gdd',137],['gdd-redraw',10],['happy',65],['tidy',100],['roomsort',139],['roomsort-new',160]]){
       await page.locator('#assetLevelPack').selectOption(pack);
       await page.waitForFunction(count=>$('assetLevelNumber').options.length===count,count);
       const expected=await page.evaluate(()=>[...new Set(assetLevelPack.levels[0].items.map(it=>it.asset))].slice(0,48));
@@ -494,10 +494,27 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     assert.match(await page.locator('#variantPreviewTitle').innerText(),/lệch độ khó mục tiêu/);
     assert.match(await page.locator('#variantPreviewMetrics').innerText(),/món đổi lớp.*Điểm khó theo bot/);
     assert.equal(await page.evaluate(()=>batch.levels.length),2);
+    const draftStart=await page.evaluate(()=>({x:level.items[0].x,uid:level.items[0].uid}));
+    await page.locator('#variantEdit').click();
+    await page.locator('#layerTab').click();
+    await page.evaluate(uid=>setSelection([uid]),draftStart.uid);
+    await page.locator('#x').fill(String(draftStart.x+10));
+    await page.locator('#x').press('Tab');
+    assert.match(await page.locator('#variantPreviewMetrics').innerText(),/bản nháp đã thay đổi/);
+    await page.locator('#undo').click();
+    assert.equal(await page.evaluate(()=>level.items[0].x),draftStart.x);
+    await page.locator('#redo').click();
+    assert.equal(await page.evaluate(()=>level.items[0].x),draftStart.x+10);
+    assert(await page.locator('#download').isDisabled());
     await page.locator('#variantCompare').click();
     assert.equal(await page.locator('#title').inputValue(),variantSource.name);
+    assert(await page.locator('#variantEdit').isDisabled());
     await page.locator('#variantCompare').click();
+    assert.equal(await page.evaluate(()=>level.items[0].x),draftStart.x+10);
+    await page.locator('#variantEdit').click();
+    assert.equal(await page.locator('#variantEdit').getAttribute('aria-pressed'),'false');
     await page.locator('#play').click();await page.locator('#playbar').waitFor({state:'visible'});
+    assert.equal(await page.evaluate(uid=>game.items.find(it=>it.uid===uid).x,draftStart.uid),draftStart.x+10);
     await page.locator('#hintToggle').click();
     assert.equal(await page.locator('#hintToggle').getAttribute('aria-pressed'),'false');
     await page.waitForTimeout(3100);
@@ -550,8 +567,19 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     assert(await page.locator('#downloadVariants').isHidden());
     await page.locator('#variantChanges summary').click();await page.locator('#variantChangeRows button').click();
     assert.match(await page.locator('#variantPreviewTitle').innerText(),/Bản chia lại hộp/);
+    await page.locator('#variantEdit').click();
+    await page.locator('#layerTab').click();
+    const queuedEdit=await page.evaluate(()=>{
+      const it=level.items[0];
+      setSelection([it.uid]);
+      return {uid:it.uid,x:it.x};
+    });
+    await page.locator('#x').fill(String(queuedEdit.x+10));
+    await page.locator('#x').press('Tab');
     await page.locator('#variantSave').click();
     await page.locator('#downloadVariants').waitFor({state:'visible'});
+    assert.equal(await page.evaluate(uid=>variantPack.levels[0].items.find(it=>it.uid===uid).x,queuedEdit.uid),queuedEdit.x+10);
+    assert.deepEqual(await page.evaluate(()=>batch.levels[0]),variantSource);
     assert.match(await page.locator('#variantStatus').innerText(),/1\/3 bản biến tấu/);
     await page.evaluate(()=>window.restoreVariantMake());
     await page.locator('#closeVariants').click();
@@ -601,6 +629,29 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     assert(movedVariant.positions>=Math.ceil(variantSource.items.length*.35),JSON.stringify(movedVariant));
     assert.equal(movedVariant.positions,movedVariant.moved);
     assert(movedVariant.won&&movedVariant.boundary&&movedVariant.anchorsPreserved&&Math.abs(movedVariant.difficultyDelta)<=7);
+    const pileVariant=await page.evaluate(async ()=>{
+      const source=newLevel(),assets=['11-1','11-2'].map(id=>`Art/RoomSortOffline/Items/${id}.png`);
+      const solid=new Map(assets.map(asset=>[asset,{maskW:1,maskH:1,alpha:[1]}]));
+      source.items=[[-160,10],[-151,21],[150,10],[167,18],[156,28]].map(([x,y],layer)=>({
+        uid:`pile-${layer}`,asset:assets[layer<2?0:1],group:11,targetType:11,x,y,layer,
+        width:100,height:80,angle:0,scaleX:1,scaleY:1,
+      }));
+      source.boxes=[{group:11,targetType:11,count:5,label:'Đồ'}];
+      const result=await TidyVariant.make(source,solid,{mode:'piles',effort:'quick',random:()=>.6});
+      if(!result.doc)return {reason:result.reason};
+      const shifts=result.doc.items.map((it,i)=>[it.x-source.items[i].x,it.y-source.items[i].y]);
+      return {
+        exchanged:shifts[0][0]>250&&shifts[2][0]<-250,
+        offsets:shifts[0].every((n,i)=>n===shifts[1][i]&&n===-shifts[2][i]&&n===-shifts[3][i]&&n===-shifts[4][i]),
+        layers:result.doc.items.every((it,i)=>it.layer===source.items[i].layer),
+        proof:!!TidyGenerator.verifyRoute(result.doc,solid,result.doc.boxes,Offline.proofRoute(result.doc),new Map()),
+        count:result.wholeClusters,trials:result.difficulty.measured.trials,peak:result.difficulty.measured.meanPeak,
+      };
+    });
+    assert(pileVariant.exchanged&&pileVariant.offsets&&pileVariant.layers&&pileVariant.proof,JSON.stringify(pileVariant));
+    assert.equal(pileVariant.count,2);
+    assert.equal(pileVariant.trials,32);
+    assert.equal(pileVariant.peak,0);
     await page.locator('#library').click();await page.locator('#allTidy').click();
     await page.waitForFunction(()=>batch?.key==='tidy57-original-100');
     assert.equal(await page.locator('#batchLevel option').count(),100);
@@ -643,17 +694,21 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
       const result=await TidyVariant.make(source,masks,options);
       const cancelled=await TidyVariant.make(source,masks,{...options,stopped:()=>true});
       const auto=await TidyVariant.make(source,masks,{...options,strength:1,template:{zones:[],edges:[]},progress:()=>{}});
+      const twoBoxes={...source,items:source.items.filter(it=>it.group!==611),boxes:source.boxes.filter(box=>box.group!==611)};
+      const combined=await TidyVariant.make(twoBoxes,masks,{...options,mode:'both',progress:()=>{}});
+      const shortQueue=combined.doc&&combined.boxPositions===0&&combined.positions>=3&&
+        !!TidyGenerator.verifyRoute(combined.doc,masks,combined.doc.boxes,Offline.proofRoute(combined.doc),new Map());
       if(!result.doc)return {reason:result.reason};
       const a=result.doc.items.find(it=>it.uid==='edge-0'),b=result.doc.items.find(it=>it.uid==='edge-1');
       const pinned=result.doc.items.find(it=>it.uid==='edge-2');
-      return {draped:result.draped,pinned:result.pinned,statuses,cancelled:cancelled.cancelled,
+      return {draped:result.draped,pinned:result.pinned,statuses,cancelled:cancelled.cancelled,shortQueue,
         exchanged:a.x===250&&b.x===-250&&a.y===104&&b.y===104&&a.layer===1&&b.layer===0,
         autowrap:auto.doc?.items.find(it=>it.uid==='edge-5')?.x===125&&auto.doc?.items.find(it=>it.uid==='edge-6')?.x===-125,
         protected:pinned.x===0&&pinned.y===435&&pinned.layer===2};
     });
     assert.equal(edgeCheck.draped,4,JSON.stringify(edgeCheck));
     assert.equal(edgeCheck.pinned,1);
-    assert(edgeCheck.exchanged&&edgeCheck.protected&&edgeCheck.autowrap&&edgeCheck.cancelled);
+    assert(edgeCheck.exchanged&&edgeCheck.protected&&edgeCheck.autowrap&&edgeCheck.cancelled&&edgeCheck.shortQueue,JSON.stringify(edgeCheck));
     assert.deepEqual(edgeCheck.statuses.slice(0,2),['baseline','layout']);
 
     await page.evaluate(([asset,room])=>{
@@ -803,6 +858,7 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
       const download=page.waitForEvent('download');
       await page.locator('#saveJson').click();
       const file=await download;
+      assert.equal(file.suggestedFilename(),'Level_1.json');
       assert.equal(fs.readFileSync(await file.path(),'utf8'),expected);
       const chooser=page.waitForEvent('filechooser');
       await page.locator(format==='unity'?'#openLevelFile':'#openJson').click();
@@ -813,14 +869,17 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     await page.evaluate(()=>{
       window.qaFileWrites={};
       window.qaSavePrompts=[];
-      window.qaHandle=name=>({
-        name,
-        async isSameEntry(other){return other.name===name;},
-        async createWritable(){return {async write(value){window.qaFileWrites[name]=value;},async close(){}};},
-      });
-      window.showSaveFilePicker=async({suggestedName})=>{
+      window.qaHandle=(name,folder='')=>{
+        const path=folder+name;
+        return {
+          name,path,
+          async isSameEntry(other){return other.path===path;},
+          async createWritable(){return {async write(value){window.qaFileWrites[path]=value;},async close(){}};},
+        };
+      };
+      window.showSaveFilePicker=async({id,suggestedName})=>{
         window.qaSavePrompts.push(suggestedName);
-        return window.qaHandle(suggestedName);
+        return window.qaHandle(suggestedName,id+'/');
       };
     });
     for(const [id,format] of [['download','JSON'],['unity','Unity']]){
@@ -832,11 +891,12 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
       await control.click();
       await wait(()=>!fileSaveBusy);
     }
-    assert(await page.evaluate(()=>window.qaSavePrompts.length===2&&
+    assert.deepEqual(await page.evaluate(()=>window.qaSavePrompts),['Level_1.json','Level_1.json']);
+    assert(await page.evaluate(()=>
       Object.values(window.qaFileWrites).some(value=>JSON.parse(value).schema==='tidy-level/2')&&
       Object.values(window.qaFileWrites).some(value=>JSON.parse(value).coverageMode==='art')));
     await page.evaluate(()=>{
-      const data=window.qaFileWrites[fileTargets.tool.name];
+      const data=window.qaFileWrites['tidy-level-tool/Level_1.json'];
       const handle=window.qaHandle('opened.tidy.json');
       handle.getFile=async()=>new File([data],handle.name);
       window.showOpenFilePicker=async()=>[handle];
@@ -846,6 +906,11 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     await page.locator('#download').click();
     await wait(()=>Object.hasOwn(window.qaFileWrites,'opened.tidy.json'));
     assert.equal(await page.evaluate(()=>window.qaSavePrompts.length),2);
+    assert.equal(await page.evaluate(()=>{
+      const original=batchPos;
+      try{batchPos=4;return levelExportName();}
+      finally{batchPos=original;}
+    }),'Level_5.json');
     const grades=await page.evaluate(async asset=>{
       const doc=newLevel();
       doc.rule='strict';
@@ -861,6 +926,43 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     },key);
     assert.deepEqual(grades.map(([grade])=>grade),['easy','medium','hard']);
     assert(grades[0][1]<grades[1][1]&&grades[1][1]<grades[2][1]&&grades.every(row=>row[2]===6));
+    const overlapPoint=await page.evaluate(async asset=>{
+      const doc=newLevel();
+      doc.items=[0,0,80].map((x,layer)=>({uid:`overlap-${layer}`,asset,group:11,targetType:11,
+        x,y:0,layer,width:100,height:85,angle:0,scaleX:1,scaleY:1}));
+      await getMask(asset);
+      openLevel(doc);inspector='layer';render();setSelection(['overlap-0']);
+      const probes=[[10,10],[-10,10],[10,-10],[-10,-10],[7,6],[-7,-6]];
+      return probes.find(([x,y])=>TidyGame.itemAt(level.items,x,y,masks)?.uid==='overlap-1');
+    },key);
+    assert(overlapPoint);
+    const beforeOverlapClick=await state();
+    await clickWorld(...overlapPoint);
+    assert.deepEqual((await state()).selection,['overlap-1']);
+    assert.deepEqual((await state()).items,beforeOverlapClick.items);
+    await page.evaluate(()=>setSelection(['overlap-0']));
+    await page.keyboard.down('Control');await clickWorld(...overlapPoint);await page.keyboard.up('Control');
+    assert.deepEqual((await state()).selection,['overlap-0','overlap-1']);
+    await page.keyboard.down('Alt');await clickWorld(...overlapPoint);await page.keyboard.up('Alt');
+    const picker=page.locator('#layerPicker');
+    await picker.waitFor({state:'visible'});
+    assert.equal(await picker.getByRole('checkbox').count(),2);
+    await picker.locator('[data-pick-uid="overlap-0"]').uncheck();
+    await picker.getByRole('button',{name:'Đóng'}).click();
+    assert.deepEqual((await state()).selection,['overlap-1']);
+    await page.locator('#layers [data-pick-uid="overlap-0"]').check();
+    assert.deepEqual((await state()).selection,['overlap-1','overlap-0']);
+
+    await page.evaluate(()=>setSelection(['overlap-2']));
+    const beforeQuet=await state();
+    const opposite=overlapPoint.map(coordinate=>coordinate>0?-35:35);
+    await page.keyboard.down('Control');await boxSelect(overlapPoint,opposite);await page.keyboard.up('Control');
+    assert.deepEqual((await state()).selection,['overlap-2','overlap-0','overlap-1']);
+    assert.deepEqual((await state()).items,beforeQuet.items);
+    await page.locator('#marqueeSelect').click();
+    await boxSelect([43,-22],[-33,28]);
+    assert.deepEqual((await state()).selection,['overlap-0','overlap-1']);
+    assert.equal(await page.locator('#marqueeSelect').getAttribute('aria-pressed'),'false');
     await page.setViewportSize({width:420,height:880});
     await wait(()=>canvas.clientHeight>550);
     const phoneCanvas=await board.boundingBox();

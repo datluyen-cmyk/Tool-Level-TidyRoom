@@ -18,6 +18,7 @@ let history=[],future=[],kind='items',assetPage=0,showGrid=true,showBoxes=true,i
 let paletteGesture=null,ghost=null,idSerial=0;
 let assetTab='itemsTab',gddItemPaths=null,gddCatalogError='';
 let assetLevelPack=null,assetLevelError='';
+const redrawPackKey='gdd-redraw-10',redrawLegacy=new Map();
 let layerView=null,editorOrder=null,selectionBounds=null;
 let draggedLayer=null,layerDrop=null;
 const inspectorTabs=['layer','box','generate','json'];
@@ -27,6 +28,7 @@ let fileTargets={},batchFileTargets=[],fileSaveBusy=false;
 const jsonFileType={description:'JSON level',accept:{'application/json':['.json']}};
 let botJob=null,botReplay=null;
 let playHover=null;
+let showHitArea=false,hitProbe=null,legacyHitActive=false;
 let playMotion=null;
 let hintEnabled=true,hintTimer=null,hintItem=null;
 let boxPreviewLevel=null,selectedBox=null;
@@ -67,6 +69,7 @@ function newLevel(){
 function openLevel(doc,position=-1,targets={},persist=true){
   endDrag(null,true);
   fileTargets=position<0?targets:(batchFileTargets[position]??={});
+  hitProbe=null;legacyHitActive=false;
   level=doc;batchPos=position;selection=new Set();pending=null;paletteGesture=null;ghost=null;game=null;history=[];future=[];drag=null;flash=null;view={zoom:1,dx:0,dy:0};
   botReplay=null;selectedBox=null;
   templateDrawing=null;scatterGroups.clear();
@@ -84,7 +87,9 @@ function patch(fn){
 function snapshot(){
   return {level:{...level,items:level.items.map(i=>({...i})),boxes:level.boxes.map(b=>({...b}))},selection};
 }
-function canEdit(){return level&&!game&&!playingLoad&&!variantPreview;}
+function canEdit(){
+  return level&&!game&&!playingLoad&&(!variantPreview||(variantPreview.editing&&!variantPreview.showOriginal));
+}
 function stash(before){history.push(before);if(history.length>75)history.shift();future=[]}
 function rewind(back){
   if(!canEdit()||drag)return;const src=back?history:future,dest=back?future:history;if(!src.length)return;
@@ -97,6 +102,8 @@ function setSelection(ids){
 function setMarquee(active){
   marqueeMode=active;
   canvas.classList.toggle('marquee-ready',active);
+  $('marqueeSelect').setAttribute('aria-pressed',String(active));
+  $('marqueeSelect').classList.toggle('active',active);
   if(active)cancelPlacement();
 }
 function selectItem(uid,multi){
@@ -357,7 +364,8 @@ function describeVariant(source,result){
   const share=(n,total)=>`${n}/${total} (${Math.round(100*n/total)}%)`;
   return [
     result.positions&&`${share(result.positions,source.items.length)} món hoán đổi vị trí`,
-    result.clusters&&`${result.clusters} cụm đồ hoán đổi cùng nhau`,
+    result.wholeClusters&&`Đổi nguyên ${result.wholeClusters} cụm`,
+    result.clusters&&`${result.clusters} cụm đổi theo từng món`,
     result.draped&&`${result.draped} món đổi giữa vị trí vắt tương thích`,
     result.pinned&&`${result.pinned} món vắt giữ nguyên vị trí`,
     result.layerItems&&`${share(result.layerItems,source.items.length)} món đổi lớp`,
@@ -366,45 +374,65 @@ function describeVariant(source,result){
   ].filter(Boolean).join(' · ');
 }
 function describeDifficulty({baseline,measured}){
-  return `Điểm khó theo bot ${baseline.score} → ${measured.score}/100 · Bot thắng ${baseline.won}/${baseline.trials} → ${measured.won}/${measured.trials}.`;
+  return `Điểm khó theo bot ${baseline.score} → ${measured.score}/100 · Bot thắng ${baseline.won}/${baseline.trials} → ${measured.won}/${measured.trials} · Đỉnh khay trung bình ${baseline.meanPeak} → ${measured.meanPeak}/5.`;
 }
 function showVariantBoard(doc){
-  level=doc;selection=new Set();pending=null;ghost=null;layerView=null;selectedBox=null;
+  level=doc;selection=new Set();pending=null;paletteGesture=null;ghost=null;layerView=null;selectedBox=null;
   $('title').value=doc.name;warmMasks();render();
+}
+function beginVariantPreview(source,result,{rowIndex=-1,generated=false}={}){
+  const draft=clone(result.doc);
+  variantPreview={source,result,draft,rowIndex,generated,showOriginal:false,editing:false,
+    editor:{level,selection,selectedBox,pending,ghost,templateDrawing,view,history,future,marqueeMode,inspector}};
+  templateDrawing=null;view={...view};history=[];future=[];setMarquee(false);
+  showVariantBoard(draft);
 }
 function previewVariant(source,result,rowIndex=-1){
   if(variantPreview||game||playingLoad)return;
-  variantPreview={source,result,rowIndex,showOriginal:false,
-    editor:{level,selection,selectedBox,pending,ghost,templateDrawing,view}};
-  templateDrawing=null;view={...view};
   $('variantDialog').close();
-  showVariantBoard(result.doc);
-  say(`Bản xem trước chưa lưu. Đường thắng đã kiểm, khay tối đa ${result.peak}/5.`);
+  beginVariantPreview(source,result,{rowIndex});
+  say(result.edited?'Đang xem bản nháp đã chỉnh tay.':`Bản xem trước chưa lưu. Đường thắng đã kiểm, khay tối đa ${result.peak}/5.`);
+}
+function hasDraftGameplayEdits(preview){
+  const {draft,result}=preview;
+  return !!result.edited||!Offline.proofRoute(draft)||draft.verifiedProof.key!==result.doc.verifiedProof?.key||
+    JSON.stringify(draft.background)!==JSON.stringify(result.doc.background);
 }
 function renderVariantPreview(){
   const preview=variantPreview;
   $('variantPreviewBar').hidden=!preview;
   if(!preview)return;
-  $('variantPreviewTitle').textContent=preview.showOriginal?'Đang xem màn gốc':preview.generated?'Bản sinh chưa áp dụng':
-    preview.result.repacked?'Bản chia lại hộp · đã kiểm đường thắng':
-      preview.result.offTarget?'Bản đã kiểm đường thắng · lệch độ khó mục tiêu':'Bản biến tấu chưa lưu';
-  $('variantPreviewMetrics').textContent=preview.generated?preview.result.description:
-    `${describeVariant(preview.source,preview.result)} · ${describeDifficulty(preview.result.difficulty)}`;
+  const edited=hasDraftGameplayEdits(preview);
+  $('variantPreviewTitle').textContent=preview.showOriginal?'Đang xem màn gốc':
+    preview.editing?'Đang chỉnh bản nháp':edited?'Bản nháp đã chỉnh tay':preview.generated?'Bản sinh chưa áp dụng':
+      preview.result.repacked?'Bản chia lại hộp · đã kiểm đường thắng':
+        preview.result.offTarget?'Bản đã kiểm đường thắng · lệch độ khó mục tiêu':'Bản biến tấu chưa lưu';
+  $('variantPreviewMetrics').textContent=edited?'Bố cục bản nháp đã thay đổi. Mở Playtest và chạy bot để kiểm tra lại.':
+    preview.generated?preview.result.description:
+      `${describeVariant(preview.source,preview.result)} · ${describeDifficulty(preview.result.difficulty)}`;
   $('variantCompare').textContent=preview.showOriginal?(preview.generated?'Xem bản sinh':'Xem bản biến tấu'):'Xem màn gốc';
   $('variantCompare').setAttribute('aria-pressed',String(preview.showOriginal));
   $('variantSave').textContent=preview.generated?'Áp dụng vào màn':preview.rowIndex<0?'Lưu bản này':'Giữ trong bộ';
-  $('variantCompare').disabled=!!game;
+  const unavailable=playingLoad||generationBusy;
+  const editing=preview.editing&&!preview.showOriginal&&!game;
+  $('variantEdit').textContent=editing?'Xong chỉnh sửa':'Edit mode';
+  $('variantEdit').setAttribute('aria-pressed',String(editing));
+  $('variantEdit').disabled=unavailable||!!game||preview.showOriginal;
+  $('variantCompare').disabled=unavailable||!!game;
+  $('variantSave').disabled=$('variantDiscard').disabled=unavailable;
 }
 function finishVariantPreview(save){
   const preview=variantPreview;
-  if(!preview||playingLoad)return;
-  game=null;botReplay=null;flash=null;
+  if(!preview||playingLoad||generationBusy||drag)return;
+  const {draft}=preview;
+  clearHint();game=null;botReplay=null;flash=null;paletteGesture=null;
   variantPreview=null;
-  ({level,selection,selectedBox,pending,ghost,templateDrawing,view}=preview.editor);
+  ({level,selection,selectedBox,pending,ghost,templateDrawing,view,history,future,marqueeMode,inspector}=preview.editor);
+  setMarquee(marqueeMode);
   $('title').value=level.name;
   if(preview.generated){
     if(save)patch(()=>{
-      Object.assign(level,preview.result.doc);
+      Object.assign(level,draft);
       selection=new Set();selectedBox=null;pending=null;ghost=null;
     });
     render();
@@ -413,7 +441,12 @@ function finishVariantPreview(save){
   }
   if(preview.rowIndex>=0){
     const i=preview.rowIndex,row=variantPack.rows.find(r=>r.i===i);
-    variantPack.levels[i]=save?row.result.doc:preview.source;
+    if(save){
+      const edited=hasDraftGameplayEdits(preview);
+      row.result={...row.result,doc:draft,edited};
+      if(edited)row.summary='Đã chỉnh tay';
+    }
+    variantPack.levels[i]=save?draft:preview.source;
     row.decision=save?'kept':'discarded';
     render();renderVariantPackReview();$('variantDialog').showModal();
   }else if(save){
@@ -422,9 +455,8 @@ function finishVariantPreview(save){
       batch={key:`${level.key.slice(0,68)}-variants`,levels:[level],rejected:[]};
       batchFileTargets=[fileTargets];
     }
-    const copy=clone(preview.result.doc);
-    batch.levels.push(copy);
-    openLevel(copy,batch.levels.length-1);drawPalette();
+    batch.levels.push(draft);
+    openLevel(draft,batch.levels.length-1);drawPalette();
   }else{
     render();
   }
@@ -486,10 +518,11 @@ async function createVariants(all){
       try{
         await Promise.all([...new Set(source.items.map(it=>it.asset))].map(getMask));
         const template=templates[source.background.asset];
-        result=await TidyVariant.make(source,masks,{...options,template,progress:({stage,current,total,elapsed})=>{
+        const rails=window.TIDY_SURFACE_RAILS?.[source.key]??[];
+        result=await TidyVariant.make(source,masks,{...options,template,rails,progress:({stage,current,total,elapsed})=>{
           if(job.cancelled)return;
           const task=stage==='baseline'?'Đo độ khó màn gốc':stage==='layout'?`Thử phương án ${current}/${total}`:
-            stage==='repack'?'Thử chia lại hộp':`Dò đường thắng sâu ${current}/${total}`;
+            stage==='repack'?'Thử chia lại hộp':stage==='queue'?`Tinh chỉnh thứ tự hộp ${current}/${total}`:`Dò đường thắng sâu ${current}/${total}`;
           const prefix=all?`Màn ${i+1}/${levels.length} · `:'';
           status.textContent=`${prefix}${task} · ${Math.floor(elapsed/1000)} giây`;
         }});
@@ -670,7 +703,7 @@ async function scatterReference(snapshot,groups){
   return matching[0];
 }
 async function generate(scatterLayout){
-  if(!canEdit()||generationBusy||templateDrawing||drag)return;
+  if(!canEdit()||generationBusy||templateDrawing||drag||(scatterLayout&&variantPreview))return;
   const target=level,snapshot=clone(level),before=JSON.stringify(level);
   try{
     const maxBox=generationNumber(scatterLayout?'scatterMaxBox':'maxBox','Sức chứa hộp');
@@ -696,7 +729,7 @@ async function generate(scatterLayout){
       if(!snapshot.items.length)throw Error('Đặt ít nhất một món đồ trước khi sinh hộp.');
       if(snapshot.boxes.length&&!confirm('Tạo lại hàng đợi hộp từ bố cục hiện tại? Có thể Hoàn tác sau khi sinh.'))return;
     }
-    generationBusy=true;renderPanel();$('play').disabled=true;
+    generationBusy=true;renderPanel();renderVariantPreview();$('play').disabled=true;
     say(scatterLayout?'Đang rải đồ và kiểm tra đường thắng…':'Đang sinh hộp và kiểm tra đường thắng…');
     await new Promise(resolve=>requestAnimationFrame(resolve));
     const pieces=useZones?await scatterPieces(snapshot,template,groups):null;
@@ -726,10 +759,7 @@ async function generate(scatterLayout){
       const doc=Offline.attachProof({...snapshot,boxes:result.boxes},result.order);
       const backgroundSource=useZones?'Vùng và mép đã đánh dấu':template.zones.length
         ? `Sinh mới trong ${template.zones.length} vùng đã vẽ`:`Sinh mới cùng nền · ${generated.draped} món vắt`;
-      variantPreview={source:target,generated:true,showOriginal:false,result:{doc,description:`${backgroundSource} · ${count} món · ${verified}`},
-        editor:{level,selection,selectedBox,pending,ghost,templateDrawing,view}};
-      view={...view};
-      showVariantBoard(doc);
+      beginVariantPreview(target,{doc,description:`${backgroundSource} · ${count} món · ${verified}`},{generated:true});
       say('Bản sinh chưa áp dụng. Có thể Playtest hoặc xem lại màn gốc.');
     }else{
       patch(()=>{
@@ -742,7 +772,7 @@ async function generate(scatterLayout){
       say(`${verified} ${actual===difficulty?actualLabel:`Mục tiêu ${targetLabel}, bản gần nhất ${actualLabel}`} · Khay cao nhất ${result.peak}/5 · ${result.waits} lượt vào khay.`);
     }
   }catch(e){say(e.message);}
-  finally{generationBusy=false;$('play').disabled=false;renderPanel();}
+  finally{generationBusy=false;$('play').disabled=false;renderPanel();renderVariantPreview();}
 }
 
 function renderLayerStacks(layers){
@@ -789,8 +819,42 @@ function layerRow(it,depth){
     const handle=create('span','⠿','layer-grip');handle.setAttribute('aria-hidden','true');row.append(handle);
   }
   const art=assetLookup.get(it.asset),img=thumb(it.asset);img.draggable=false;
-  row.append(img,create('span',art?.displayName||art?.id||it.asset,'grow'),create('small',`L${depth}`));
-  return row;
+  const name=art?.displayName||art?.id||it.asset;
+  row.append(img,create('span',name,'grow'),create('small',`L${depth}`));
+  const entry=create('div',undefined,'layer-entry');
+  entry.append(row,pickCheckbox(it,name,'layer-check',true));
+  return entry;
+}
+
+function pickCheckbox(it,name,cls,restoreFocus=false){
+  const checkbox=create('input',undefined,cls);
+  checkbox.type='checkbox';checkbox.checked=selection.has(it.uid);checkbox.disabled=!canEdit();
+  checkbox.dataset.pickUid=it.uid;
+  checkbox.setAttribute('aria-label',`Chọn ${name}, lớp ${it.layer+1}`);
+  checkbox.onchange=()=>{
+    if(!canEdit())return;
+    cancelPlacement();selectItem(it.uid,true);
+    if(restoreFocus){
+      $('layers').querySelector(`[data-pick-uid="${CSS.escape(it.uid)}"]`)?.focus({preventScroll:true});
+    }
+  };
+  return checkbox;
+}
+
+function openLayerPicker(x,y){
+  const stack=[...drawOrder()].reverse();
+  const hits=stack.filter(it=>itemAt([it],x,y,masks));
+  const candidates=hits.length?hits:stack.filter(it=>itemAt([it],x,y,boundsOnly));
+  if(!candidates.length){say('Đặt con trỏ lên một món rồi Alt+bấm để chọn theo lớp.');return;}
+  cancelPlacement();
+  const rows=candidates.map(it=>{
+    const art=assetLookup.get(it.asset),name=art?.displayName||art?.id||it.asset;
+    const row=create('label',undefined,'layer-picker-row');
+    row.append(pickCheckbox(it,name,'layer-check'),thumb(it.asset),create('span',name),create('small',`Lớp ${it.layer+1}`));
+    return row;
+  });
+  $('layerPickerRows').replaceChildren(...rows);
+  $('layerPicker').showModal();
 }
 
 function clearLayerDrop(){
@@ -877,6 +941,13 @@ function renderPanel(){
   const reference=level.reference,info=$('referenceInfo');
   info.hidden=reference?.source!=='tidy57';
   if(!info.hidden)info.textContent=`Tidy Room 57 · ${['Normal','Hard','Super Hard'][reference.difficulty]} · ${reference.timeLimit}s gốc`;
+  const redrawCount=level.items.filter(it=>assetLookup.get(it.asset)?.family==='gdd-redraw').length;
+  $('redrawInfo').hidden=batch?.key!==redrawPackKey&&!redrawCount;
+  if(!$('redrawInfo').hidden){
+    const unchanged=level.items.length-redrawCount;
+    $('redrawInfo').textContent=`${redrawCount}/${level.items.length} món dùng ảnh vẽ lại`+
+      (unchanged?` · ${unchanged} món dùng ảnh gốc`:'');
+  }
   $('fitAll').disabled=!level.items.length||!!game;
   for(const tab of inspectorTabs){
     const active=inspector===tab;
@@ -945,17 +1016,29 @@ function render(){
   if(!level)return;
   layerView=null;editorOrder=null;selectionBounds=null;
   canvas.classList.toggle('play-mode',!!game);
+  const originalHit=$('legacyHit');
+  originalHit.hidden=!/^gdd-redraw-\d{2}$/.test(level.key);
+  if(originalHit.hidden||legacyHitActive&&!legacyHitGeometry(level))legacyHitActive=false;
+  originalHit.disabled=!!game||playingLoad;
+  originalHit.classList.toggle('active',legacyHitActive);
+  originalHit.setAttribute('aria-pressed',String(legacyHitActive));
+  $('hitArea').setAttribute('aria-pressed',String(showHitArea));
+  $('hitArea').classList.toggle('active',showHitArea);
   if(!game||playHover?.game!==game)playHover=null;
-  const locked=!!game||!!variantPreview;
-  $('title').disabled=locked;$('editorMode').textContent=game?'02 / PLAYTEST':variantPreview?'02 / XEM TRƯỚC':'02 / XẾP LEVEL';
+  if(variantPreview&&!variantPreview.showOriginal)variantPreview.draft=level;
+  const editable=!!canEdit();
+  $('title').disabled=!editable;
+  $('marqueeSelect').disabled=!editable;
+  $('editorMode').textContent=game?'02 / PLAYTEST':variantPreview?(editable?'02 / CHỈNH BẢN NHÁP':'02 / XEM TRƯỚC'):'02 / XẾP LEVEL';
   $('play').textContent=game?'■ Dừng test':'▶ Playtest';
-  $('undo').disabled=locked||!history.length;$('redo').disabled=locked||!future.length;
+  $('undo').disabled=!editable||!history.length;$('redo').disabled=!editable||!future.length;
   $('playbar').hidden=!game;$('grid').hidden=!!game;$('toggleBoxes').hidden=!!game;
   $('editHelp').hidden=!!game;
-  for(const k of ['new','library','openLevelFile'])$(k).disabled=locked;
+  for(const k of ['new','library','openLevelFile'])$(k).disabled=!editable||!!variantPreview;
   renderFileButtons();
-  document.querySelector('.assets').inert=!!variantPreview;
-  for(const tab of ['layer','box','generate'])$(`${tab}Panel`).inert=!!variantPreview;
+  document.querySelector('.assets').inert=!!variantPreview&&!editable;
+  for(const tab of ['layer','box'])$(`${tab}Panel`).inert=!!variantPreview&&!editable;
+  $('generatePanel').inert=!!variantPreview;
   renderVariantPreview();
   renderPlacement();
   renderBoxBalance();
@@ -1155,12 +1238,15 @@ function resizeHandles(bounds){
     point:screen(x,y),pivot:{x:px,y:py},cursor,
   }));
 }
+function rotationAt(bounds,sx,sy){
+  if(!bounds||marqueeMode)return false;
+  const [x,y]=rotationHandle(bounds);
+  return Math.hypot(sx-x,sy-y)<=7;
+}
 function resizeAt(bounds,sx,sy){
   if(!bounds||marqueeMode)return null;
-  const radius=Math.min(8,.28*Math.min(bounds.right-bounds.left,bounds.top-bounds.bottom)*dims.s);
-  return resizeHandles(bounds)
-    .map(handle=>({handle,dist:Math.hypot(sx-handle.point[0],sy-handle.point[1])}))
-    .sort((a,b)=>a.dist-b.dist).find(hit=>hit.dist<=radius)?.handle??null;
+  return resizeHandles(bounds).filter(({point:[x,y]})=>Math.abs(sx-x)<=5&&Math.abs(sy-y)<=5)
+    .sort((a,b)=>Math.hypot(sx-a.point[0],sy-a.point[1])-Math.hypot(sx-b.point[0],sy-b.point[1]))[0]??null;
 }
 function drawSelection(){
   if(!canEdit()||!selection.size||templateDrawing)return;
@@ -1178,6 +1264,46 @@ function drawSelection(){
   const [px,py]=screen(bounds.x,bounds.y);
   ctx.beginPath();ctx.moveTo(px-4,py);ctx.lineTo(px+4,py);ctx.moveTo(px,py-4);ctx.lineTo(px,py+4);ctx.stroke();
   ctx.restore();
+}
+function drawHitAreas(items){
+  const targets=!game&&selection.size?selection:new Set(hitProbe?[hitProbe]:[]);
+  if(!showHitArea||!targets.size)return;
+  const source=game?game.source:legacyHitActive?legacyHitGeometry(level):TidyGame.sourceGeometry(level);
+  for(const [index,item] of items.entries()){
+    if(!targets.has(item.uid)||game&&!game.room.has(index))continue;
+    const it=drag?.projects?.get(item.uid)??item;
+    const mask=masks.get(it.asset);
+    const poly=!drag?.projects?.has(item.uid)&&source?.[index]?.poly;
+    const {s}=dims,w=it.width*s,h=it.height*s;
+    ctx.save();ctx.translate(...screen(it.x,it.y));ctx.rotate(-it.angle*Math.PI/180);ctx.scale(it.scaleX,it.scaleY);
+    ctx.fillStyle='#41e5ef88';
+    if(poly){
+      ctx.beginPath();
+      for(const [i,[x,y]] of poly.entries()){
+        if(i===0)ctx.moveTo(x*s,-y*s);
+        else ctx.lineTo(x*s,-y*s);
+      }
+      ctx.closePath();ctx.fill();
+    }else if(mask){
+      const cellW=w/mask.maskW,cellH=h/mask.maskH;
+      ctx.beginPath();
+      for(let row=0;row<mask.maskH;row++){
+        let start=-1;
+        for(let column=0;column<=mask.maskW;column++){
+          if(column<mask.maskW&&mask.alpha[row*mask.maskW+column]){
+            if(start<0)start=column;
+          }else if(start>=0){
+            ctx.rect(-w/2+start*cellW,-h/2+row*cellH,(column-start)*cellW,cellH);
+            start=-1;
+          }
+        }
+      }
+      ctx.fill();
+    }
+    ctx.strokeStyle='#e8feff';ctx.lineWidth=1/Math.max(Math.abs(it.scaleX),Math.abs(it.scaleY));
+    ctx.setLineDash([3,3]);ctx.strokeRect(-w/2,-h/2,w,h);
+    ctx.restore();
+  }
 }
 function draw(){
   if(!level)return;const w=canvas.clientWidth,h=canvas.clientHeight,dpr=window.devicePixelRatio||1;
@@ -1227,6 +1353,7 @@ function draw(){
     }
     ctx.restore();
   });
+  if(showHitArea)drawHitAreas(items);
   drawPortrait(w,h);
   if(inspector==='generate'&&!game&&!variantPreview)drawTemplate();
   drawSelection();
@@ -1234,6 +1361,12 @@ function draw(){
     const {sx,sy,ex,ey}=drag;
     ctx.fillStyle='#82edb13b';ctx.strokeStyle='#baf2cf';
     ctx.fillRect(sx,sy,ex-sx,ey-sy);ctx.strokeRect(sx,sy,ex-sx,ey-sy);
+    const marked=marqueeSelection(drag);
+    for(const it of items){
+      if(!marked.has(it.uid))continue;
+      const [px,py]=screen(it.x,it.y);
+      ctx.beginPath();ctx.arc(px,py,3,0,Math.PI*2);ctx.fillStyle='#e3ffec';ctx.fill();ctx.strokeStyle='#21644d';ctx.stroke();
+    }
   }
   const preview=paletteGesture?.moved?paletteGesture.a:pending;
   if(preview&&ghost&&!game&&!drag&&!templateDrawing&&kind==='items'){
@@ -1287,7 +1420,7 @@ canvas.addEventListener('pointerdown',e=>{
   if(pan){drag={type:'pan',sx,sy,dx:view.dx,dy:view.dy};canvas.classList.add('panning');}
   else if(e.button!==0)return;
   else if(game){tap(x,y);return;}
-  else if(variantPreview)return;
+  else if(!canEdit())return;
   else if(templateDrawing){
     if(templateDrawing.shape==='polygon'){addTemplatePoint(x,y);return;}
     if(templateDrawing.shape==='edge'&&!templateDrawing.asset){say(templateInstructions());return;}
@@ -1296,31 +1429,32 @@ canvas.addEventListener('pointerdown',e=>{
     drag={type:'template',sx,sy,start,end:start};
   }
   else{
-    const bounds=currentBounds(),group=bounds&&rotationHandle(bounds);
-    const grabRotation=group&&Math.hypot(sx-group[0],sy-group[1])<=11;
+    const bounds=currentBounds();
+    const grabRotation=rotationAt(bounds,sx,sy);
     const resize=resizeAt(bounds,sx,sy);
-    const stack=drawOrder(),selected=stack.filter(it=>selection.has(it.uid));
-    const selectedHit=itemAt(selected,x,y,masks)||itemAt(selected,x,y,boundsOnly);
-    const found=selectedHit||itemAt(stack,x,y,masks)||itemAt(stack,x,y,boundsOnly);
+    const stack=drawOrder(),exact=itemAt(stack,x,y,masks);
+    const found=exact||itemAt(stack,x,y,boundsOnly);
     const placement=kind==='items'?pending:null;
     const multi=e.shiftKey||e.ctrlKey||e.metaKey;
-    if(grabRotation&&!marqueeMode){
+    const toggle=e.ctrlKey||e.metaKey;
+    if(e.altKey){
+      e.preventDefault();openLayerPicker(x,y);return;
+    }
+    if(grabRotation&&!toggle){
       cancelPlacement();
       drag={type:'rotate',sx,sy,pivot:bounds,startAngle:Math.atan2(y-bounds.y,x-bounds.x),items:chosen()};
-    }else if(resize){
+    }else if(resize&&!toggle){
       cancelPlacement();
       const {pivot,point,cursor}=resize,[px,py]=screen(pivot.x,pivot.y);
       const vx=point[0]-px,vy=point[1]-py,items=chosen();
       const scales=items.flatMap(it=>[Math.abs(it.scaleX),Math.abs(it.scaleY)]);
       drag={type:'resize',sx,sy,pivot,vx,vy,items,min:Math.max(.02,.0001/Math.min(...scales)),max:1000/Math.max(...scales)};
       canvas.dataset.resize=cursor;
-    }else if(marqueeMode||(!found&&(!placement||multi))){
+    }else if(marqueeMode||toggle||e.shiftKey&&!selection.has(found?.uid)||(!found&&!placement)){
       cancelPlacement();
-      drag={type:'marquee',sx,sy,ex:sx,ey:sy,base:multi?selection:new Set(),toggle:e.ctrlKey||e.metaKey};
+      drag={type:'marquee',sx,sy,ex:sx,ey:sy,base:multi?selection:new Set(),toggle,
+        click:exact?.uid,clickToggle:multi};
     }else if(found){
-      if(e.ctrlKey||e.metaKey||(e.shiftKey&&!selection.has(found.uid))){
-        cancelPlacement();selectItem(found.uid,true);return;
-      }
       if(!selection.has(found.uid))selectItem(found.uid,false);
       drag={type:'move',sx,sy,anchor:found,items:chosen(),scale:dims.s,placement,toggle:e.shiftKey};
     }else drag={type:'place',placement};
@@ -1330,7 +1464,7 @@ canvas.addEventListener('pointerdown',e=>{
 });
 function moveGesture(g,e,sx,sy){
   if(g.type==='pan'){view.dx=g.dx+sx-g.sx;view.dy=g.dy+sy-g.sy;return;}
-  if(!g.moved&&Math.hypot(sx-g.sx,sy-g.sy)<3)return;
+  if(!g.moved&&Math.hypot(sx-g.sx,sy-g.sy)<(g.type==='marquee'?5:3))return;
   g.moved=true;
   if(g.type==='marquee'){g.ex=sx;g.ey=sy;return;}
   if(g.type==='template'){
@@ -1368,31 +1502,42 @@ function moveGesture(g,e,sx,sy){
 canvas.addEventListener('pointermove',e=>{
   if(!level)return;const {sx,sy}=pointer(e),[x,y]=world(sx,sy);$('coord').textContent=`X ${Math.round(x)} · Y ${Math.round(y)}`;
   if(!drag){
+    if(showHitArea){
+      const index=game?.itemAt(x,y);
+      const items=game?game.items.filter((_,i)=>game.room.has(i)):drawOrder();
+      const probe=(index!=null?game.items[index]:itemAt(items,x,y,masks)||itemAt(items,x,y,boundsOnly))?.uid??null;
+      if(probe!==hitProbe){hitProbe=probe;schedule();}
+    }
     if(game){updatePlayHover(x,y);return;}
     if(pending&&kind==='items'&&!game){ghost=pointForPlacement(e);schedule();}
-    const b=currentBounds(),handle=b&&rotationHandle(b);
-    const resize=canEdit()&&!templateDrawing&&resizeAt(b,sx,sy);
+    const bounds=canEdit()&&!templateDrawing&&!e.ctrlKey&&!e.metaKey&&!e.altKey?currentBounds():null;
+    const resize=resizeAt(bounds,sx,sy);
     if(resize)canvas.dataset.resize=resize.cursor;else delete canvas.dataset.resize;
-    canvas.classList.toggle('rotate-ready',!!(canEdit()&&!marqueeMode&&!templateDrawing&&handle&&Math.hypot(sx-handle[0],sy-handle[1])<=11));
+    canvas.classList.toggle('rotate-ready',rotationAt(bounds,sx,sy));
     return;
   }
   if(drag.id!==e.pointerId)return;
   moveGesture(drag,e,sx,sy);
   schedule();
 });
-canvas.addEventListener('pointerleave',()=>{ghost=null;playHover=null;canvas.classList.remove('rotate-ready');if(drag?.type!=='resize')delete canvas.dataset.resize;schedule();});
-function finishMarquee(g){
+canvas.addEventListener('pointerleave',()=>{ghost=null;playHover=null;hitProbe=null;canvas.classList.remove('rotate-ready');if(drag?.type!=='resize')delete canvas.dataset.resize;schedule();});
+function marqueeSelection(g){
   const next=new Set(g.base);
-  if(g.moved){
-    const [ax,ay]=world(g.sx,g.sy),[bx,by]=world(g.ex,g.ey);
-    for(const it of level.items){
-      const b=itemBounds(it);
-      if(b.right<Math.min(ax,bx)||b.left>Math.max(ax,bx)||b.top<Math.min(ay,by)||b.bottom>Math.max(ay,by))continue;
-      if(g.toggle&&next.has(it.uid))next.delete(it.uid);else next.add(it.uid);
-    }
+  const [ax,ay]=world(g.sx,g.sy),[bx,by]=world(g.ex,g.ey);
+  const left=Math.min(ax,bx),right=Math.max(ax,bx),bottom=Math.min(ay,by),top=Math.max(ay,by);
+  for(const it of level.items){
+    if(it.x<left||it.x>right||it.y<bottom||it.y>top)continue;
+    if(g.toggle&&next.has(it.uid))next.delete(it.uid);else next.add(it.uid);
   }
-  setSelection(next);
-  if(marqueeMode&&g.moved)setMarquee(false);
+  return next;
+}
+
+function finishMarquee(g){
+  if(g.moved){
+    setSelection(marqueeSelection(g));
+    if(marqueeMode)setMarquee(false);
+  }else if(g.click)selectItem(g.click,g.clickToggle);
+  else if(!g.clickToggle)setSelection([]);
 }
 function endDrag(e,cancel=false){
   const g=drag;
@@ -1436,11 +1581,15 @@ new ResizeObserver(schedule).observe($('viewport'));
 async function startPlay(){
   if(!level||playingLoad||generationBusy||drag)return;if(game){clearHint();game=null;botReplay=null;render();say('Đã về chế độ xếp đồ.');return;}
   if(!check(level).ok){templateDrawing=null;inspector='box';renderPlacement();renderPanel();say('Số chỗ trong hộp phải khớp số đồ của từng nhóm. Xem mục Hộp & luật.');return;}
-  playingLoad=true;say('Đang nạp viền sprite để playtest…');
+  playingLoad=true;renderVariantPreview();say('Đang nạp viền sprite để playtest…');
   try{
     const target=level;await Promise.all([...new Set(level.items.map(i=>i.asset))].map(getMask));if(level!==target)return;
-    pending=null;paletteGesture=null;ghost=null;templateDrawing=null;game=new Playtest(clone(level),masks);resetHint();render();drawPalette();say('Bấm đồ không bị đè để dọn. Có 2 hộp mở và 5 slot chờ.');
-  }catch(e){say(e.message)}finally{playingLoad=false;}
+    pending=null;paletteGesture=null;ghost=null;templateDrawing=null;
+    const doc=clone(level),geometry=legacyHitActive&&legacyHitGeometry(level);
+    if(geometry)doc.sourceGeometry={layout:TidyGame.layoutKey(doc.items),items:geometry};
+    game=new Playtest(doc,masks);resetHint();render();drawPalette();
+    say(geometry?'Đang thử vùng chạm GDD gốc trên ảnh vẽ lại.':'Bấm đồ không bị đè để dọn. Có 2 hộp mở và 5 slot chờ.');
+  }catch(e){say(e.message)}finally{playingLoad=false;renderVariantPreview();}
 }
 function boxCard(order,count,position){
   const editor=position!==undefined;
@@ -1612,7 +1761,7 @@ function resetHint(){
     schedule();
   },3000);
 }
-function restart(){if(!game)return;game=new Playtest(clone(level),masks);botReplay=null;flash=null;resetHint();renderPlay();schedule();say('Đã bắt đầu lại màn.');}
+function restart(){if(!game)return;game=new Playtest(game.level,masks);botReplay=null;flash=null;resetHint();renderPlay();schedule();say('Đã bắt đầu lại màn.');}
 async function runBot(){
   if(!game||botJob===game)return;
   const target=game,doc=target.level;
@@ -1664,7 +1813,7 @@ async function runBot(){
 }
 function stepBot(){
   if(!botReplay || botReplay.index>=botReplay.points.length)return;
-  if(!botReplay.index){game=new Playtest(clone(level),masks);flash=null;resetHint();renderPlay();}
+  if(!botReplay.index){game=new Playtest(game.level,masks);flash=null;resetHint();renderPlay();}
   const [x,y]=botReplay.points[botReplay.index++];
   tap(x,y,true,true);
 }
@@ -1695,7 +1844,7 @@ function openReport(){
 }
 async function importPack(job,status=$('importStatus'),targets={}){
   if(busyImport||variantJob||variantPreview||game||playingLoad)return;busyImport=true;status.textContent='Đang chuyển level và kiểm tra asset…';
-  for(const k of ['allRoom','allHappy','allGdd','allTidy','allRoomNew','chooseFiles'])$(k).disabled=true;
+  for(const k of ['allRoom','allHappy','allGdd','allGddRedraw','allTidy','allRoomNew','chooseFiles'])$(k).disabled=true;
   try{
     const p=await job();
     if(!p.levels.length){
@@ -1707,7 +1856,7 @@ async function importPack(job,status=$('importStatus'),targets={}){
     say(`Đã nhập ${p.levels.length} màn${p.rejected.length?` · ${p.rejected.length} lỗi` : ''}. Chọn màn ở hàng phía trên.`);
     if(p.rejected.length)openReport();
   }catch(e){status.textContent=e.message;}finally{
-    busyImport=false;for(const k of ['allGdd','allTidy','allRoomNew','chooseFiles'])$(k).disabled=false;
+    busyImport=false;for(const k of ['allGdd','allGddRedraw','allTidy','allRoomNew','chooseFiles'])$(k).disabled=false;
     $('allRoom').disabled=!Offline.sources.roomsort.length;$('allHappy').disabled=!Offline.sources.happy.length;
   }
 }
@@ -1744,11 +1893,40 @@ function readGddPack(){
   return gddPackRequest??=readBundledPack(...gddBundle).catch(error=>{gddPackRequest=null;throw error;});
 }
 const openGddPack=()=>importPack(async()=>clone(await readGddPack()));
+async function readGddRedrawPack(){
+  const source=await readGddPack();
+  const replacements=new Map(catalog.items.filter(row=>row.family==='gdd-redraw')
+    .flatMap(row=>row.replaces.map(asset=>[asset,row.path])));
+  if(!replacements.size)throw Error('Thiếu catalog ảnh vẽ lại.');
+  const backgrounds=new Map(catalog.backgrounds.filter(row=>row.family==='gdd-redraw')
+    .map(row=>[row.replaces,row.path]));
+  const levels=source.levels.slice(0,10).map((original,i)=>{
+    const doc=clone(original);
+    const replacement=backgrounds.get(doc.background.asset);
+    if(!replacement)throw Error(`Thiếu nền vẽ lại của GDD level ${i+1}.`);
+    // Match the original canvas coordinates even when the new texture has a different aspect ratio.
+    doc.background.asset=replacement;
+    doc.key=`gdd-redraw-${String(i+1).padStart(2,'0')}`;
+    for(const it of doc.items)it.asset=replacements.get(it.asset)??it.asset;
+    // The replacement PNGs use the same canvas size. Tap and overlap now use their own masks.
+    delete doc.sourceGeometry;
+    delete doc.verifiedProof;
+    const oldGeometry=TidyGame.sourceGeometry(original);
+    if(oldGeometry)redrawLegacy.set(doc.key,{layout:TidyGame.layoutKey(doc.items),geometry:oldGeometry});
+    return Offline.validate(doc,true);
+  });
+  return {key:redrawPackKey,levels,rejected:[]};
+}
+function legacyHitGeometry(doc){
+  const legacy=redrawLegacy.get(doc.key);
+  return legacy?.layout===TidyGame.layoutKey(doc.items)?legacy.geometry:null;
+}
 const assetLevelPacks=new Map();
 function readAssetLevelPack(key){
   if(!assetLevelPacks.has(key)){
     const request=Promise.resolve().then(()=>{
       if(key==='gdd')return readGddPack();
+      if(key==='gdd-redraw')return readGddRedrawPack();
       if(key==='tidy')return readBundledPack(...tidyBundle);
       if(key==='roomsort-new')return readBundledPack(...roomNewBundle);
       return Offline.library(key);
@@ -1800,14 +1978,14 @@ function importFiles(files,mode=$('source').value,status=$('importStatus'),handl
 }
 
 async function pickLevelFiles(input,mode,status){
-  if(!canEdit()||busyImport)return;
+  if(!canEdit()||busyImport||variantPreview)return;
   if(!window.showOpenFilePicker){input.click();return;}
   try{
     const handles=await window.showOpenFilePicker({multiple:true,types:[
       jsonFileType,{description:'Level nén',accept:{'application/gzip':['.gz'],'application/zip':['.zip']}},
     ]});
     const files=await Promise.all(handles.map(handle=>handle.getFile()));
-    if(!files.length||!canEdit()||busyImport)return;
+    if(!files.length||!canEdit()||busyImport||variantPreview)return;
     status.hidden=false;
     await importFiles(files,mode,status,handles.length===1?handles[0]:undefined);
   }catch(error){
@@ -1876,7 +2054,11 @@ function bind(){
   $('search').oninput=()=>drawPalette(true);$('assetPrev').onclick=()=>{assetPage--;drawPalette()};$('assetNext').onclick=()=>{assetPage++;drawPalette()};
   for(const tab of inspectorTabs)$(`${tab}Tab`).onclick=()=>{if(tab!=='generate')templateDrawing=null;inspector=tab;renderPlacement();renderPanel();schedule();};
   $('new').onclick=()=>{if(level.items.length&&!confirm('Mở màn mới? Lưu JSON trước nếu cần giữ bản hiện tại.'))return;batch=null;batchFileTargets=[];openLevel(newLevel());drawPalette();say('Chọn ảnh nền và đồ vật ở cột bên trái.');};
-  $('title').onchange=()=>{const name=$('title').value.trim();if(name)patch(()=>{level.name=name;level.key=slug(name)});$('title').value=level.name;};
+  $('title').onchange=()=>{
+    const name=$('title').value.trim();
+    if(name)patch(()=>{level.name=name;if(!variantPreview)level.key=slug(name);});
+    $('title').value=level.name;
+  };
   $('undo').onclick=()=>rewind(true);$('redo').onclick=()=>rewind(false);
   $('center').onclick=()=>{
     if(!level)return;
@@ -1886,6 +2068,30 @@ function bind(){
     schedule();
   };
   $('editHelp').onclick=()=>$('editorHelp').showModal();
+  $('marqueeSelect').onclick=()=>{
+    if(!canEdit()||templateDrawing||drag)return;
+    setMarquee(!marqueeMode);schedule();
+  };
+  $('hitArea').onclick=()=>{
+    showHitArea=!showHitArea;hitProbe=null;
+    $('hitArea').setAttribute('aria-pressed',String(showHitArea));
+    $('hitArea').classList.toggle('active',showHitArea);
+    if(showHitArea)say('Trỏ hoặc chọn món để xem vùng chạm màu xanh và khung ảnh nét đứt.');
+    schedule();
+  };
+  $('legacyHit').onclick=async()=>{
+    if(game||playingLoad||drag)return;
+    const target=level;
+    try{
+      if(!redrawLegacy.has(target.key))await readAssetLevelPack('gdd-redraw');
+      if(level!==target||game||playingLoad||drag)return;
+      if(!legacyHitGeometry(target)){say('Collider GDD gốc chỉ khớp với bố cục ban đầu của màn.');return;}
+      legacyHitActive=!legacyHitActive;
+      showHitArea=true;hitProbe=null;render();
+      say(legacyHitActive?'Đang xem collider GDD gốc trên ảnh vẽ lại. Bấm Playtest để chơi thử.':
+        'Đang xem vùng chạm tính từ ảnh vẽ lại. Bấm Playtest để chơi thử.');
+    }catch(error){say(error.message);}
+  };
   $('portrait').onclick=()=>{
     showPortrait=!showPortrait;$('portrait').classList.toggle('active',showPortrait);
     $('portrait').setAttribute('aria-pressed',String(showPortrait));schedule();
@@ -1925,11 +2131,21 @@ function bind(){
   $('openVariants').onclick=openVariants;
   $('variantOne').onclick=()=>createVariants(false);
   $('variantAll').onclick=()=>createVariants(true);
+  $('variantEdit').onclick=()=>{
+    const preview=variantPreview;
+    if(!preview||preview.showOriginal||game||playingLoad||generationBusy||drag)return;
+    preview.editing=!preview.editing;
+    if(!preview.editing){
+      cancelPlacement();setMarquee(false);selection=new Set();selectedBox=null;
+    }else if(inspector==='generate')inspector='layer';
+    render();drawPalette();
+  };
   $('variantCompare').onclick=()=>{
     const preview=variantPreview;
-    if(!preview||game||playingLoad)return;
+    if(!preview||game||playingLoad||generationBusy||drag)return;
     preview.showOriginal=!preview.showOriginal;
-    showVariantBoard(preview.showOriginal?preview.source:preview.result.doc);
+    setMarquee(false);showVariantBoard(preview.showOriginal?preview.source:preview.draft);
+    drawPalette();
   };
   $('variantSave').onclick=()=>finishVariantPreview(true);
   $('variantDiscard').onclick=()=>finishVariantPreview(false);
@@ -1981,6 +2197,7 @@ function bind(){
   };
   $('allRoom').onclick=()=>source('roomsort');$('allHappy').onclick=()=>source('happy');
   $('allGdd').onclick=openGddPack;
+  $('allGddRedraw').onclick=()=>importPack(async()=>clone(await readAssetLevelPack('gdd-redraw')));
   $('allTidy').onclick=()=>importPack(async()=>clone(await readAssetLevelPack('tidy')));
   $('allRoomNew').onclick=()=>importPack(async()=>clone(await readAssetLevelPack('roomsort-new')));
   $('chooseFiles').onclick=()=>pickLevelFiles($('files'),$('source').value,$('importStatus'));
@@ -1996,15 +2213,15 @@ function bind(){
   $('openLevelFile').onclick=()=>pickLevelFiles($('jsonFile'),'auto',$('notice'));
   $('jsonFile').onchange=async()=>{
     const files=[...$('jsonFile').files];$('jsonFile').value='';
-    if(!files.length||!canEdit()||busyImport)return;
+    if(!files.length||!canEdit()||busyImport||variantPreview)return;
     const status=inspector==='json'?$('jsonImportStatus'):$('notice');
     status.hidden=false;$('openJson').disabled=true;
     try{await importFiles(files,'auto',status);}
-    finally{$('openJson').disabled=!canEdit();}
+    finally{$('openJson').disabled=!canEdit()||!!variantPreview;}
   };
   $('saveJson').onclick=()=>{
     const unity=$('jsonFormat').value==='unity';
-    saveLevelData(level.key+(unity?'.unity.json':'.tidy.json'),()=>unity?Offline.unity(level):Offline.compact(level));
+    saveLevelData(levelExportName(),()=>unity?Offline.unity(level):Offline.compact(level));
   };
   $('downloadReport').onclick=()=>download('import-report.json',{total:batch.levels.length,rejected:batch.rejected,warnings:batch.levels.filter(l=>l.origin?.warnings?.length).map(l=>({key:l.key,warnings:l.origin.warnings}))});
   $('unity').onclick=()=>saveLevelFile('unity');
@@ -2055,6 +2272,11 @@ function bind(){
     e.preventDefault();
   });
 }
+function levelExportName(){
+  const previewRow=variantPreview?.rowIndex ?? -1;
+  const index=previewRow>=0?previewRow:Math.max(0,batchPos);
+  return `Level_${index+1}.json`;
+}
 function saveLevelData(filename, encode, indent){
   try{download(filename,encode(),indent);}
   catch(error){say(error.message);}
@@ -2062,7 +2284,7 @@ function saveLevelData(filename, encode, indent){
 function renderJson(){
   const unityFormat=$('jsonFormat').value==='unity';
   const display=$('jsonContent');
-  $('openJson').disabled=!canEdit();
+  $('openJson').disabled=!canEdit()||!!variantPreview;
   $('saveJson').disabled=!canEdit();
   try{
     const data=unityFormat?Offline.unity(level):Offline.compact(level);
@@ -2086,13 +2308,13 @@ function renderFileButtons(){
     const handle=fileTargets[format],button=$(id);
     button.textContent=handle?`Lưu Data ${label}`:`Xuất ${label}…`;
     button.title=handle?`Lưu vào ${handle.name}`:'Chọn thư mục và tên file';
-    button.disabled=!canEdit()||fileSaveBusy;
+    button.disabled=!canEdit()||fileSaveBusy||!!variantPreview;
   }
 }
 async function saveLevelFile(format){
-  if(!canEdit()||fileSaveBusy||busyImport)return;
+  if(!canEdit()||fileSaveBusy||busyImport||variantPreview)return;
   const targets=fileTargets,unity=format==='unity';
-  const filename=level.key+(unity?'.unity.json':'.tidy.json');
+  const filename=levelExportName();
   let data;
   try{data=unity?Offline.unity(level):Offline.compact(level);}
   catch(error){say(error.message);return;}
@@ -2101,7 +2323,7 @@ async function saveLevelFile(format){
   try{
     if(!handle){
       try{
-        handle=await window.showSaveFilePicker?.({suggestedName:filename,types:[jsonFileType]});
+        handle=await window.showSaveFilePicker?.({id:`tidy-level-${format}`,suggestedName:filename,types:[jsonFileType]});
       }catch(error){
         if(error.name!=='SecurityError'&&error.name!=='NotSupportedError')throw error;
       }

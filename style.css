@@ -114,7 +114,12 @@ dialog{width:min(570px,calc(100% - 28px));padding:0;border:1px solid var(--line)
 .layer-stack[data-color="4"]{--stack-tint:#faedf0;--stack-border:#eacbd4}
 .layer-stack[data-color="5"]{--stack-tint:#f6f4e2;--stack-border:#e3dbaf}
 .layer-stack-label{padding:1px 4px;color:var(--soft);font-size:11px;font-weight:700}
-.layer{position:relative}
+.layer-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center}
+.layer-check{margin:0;width:18px;height:18px;accent-color:#287459;cursor:pointer}
+.layer-picker-row{display:grid;grid-template-columns:auto 36px minmax(0,1fr) auto;gap:10px;align-items:center;min-height:38px;cursor:pointer}
+.layer-picker-row img{width:36px;height:32px;object-fit:contain}
+.layer-picker-row small{color:var(--soft)}
+.layer{position:relative;min-width:0}
 .layer-stack .layer{background:#ffffff9c;border-color:var(--stack-border)}
 .layer-stack .layer.active{background:#fff;border-color:#41836d;box-shadow:inset 2px 0 #41836d}
 .layer[draggable="true"]{cursor:grab}

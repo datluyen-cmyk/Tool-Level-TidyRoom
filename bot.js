@@ -229,14 +229,25 @@ const TidyBot = (() => {
       return beam.reduce((a, b) => this.value(b.state) + b.score > this.value(a.state) + a.score ? b : a).first;
     }
 
+    casualMove(state, legal, random) {
+      const matching=legal & this.wanted(state);
+      // Mostly pick visible items for open boxes, with occasional plausible mistakes.
+      const choices=[...this.members(matching&&random()>=.025?matching:legal)];
+      return choices[Math.floor(random()*choices.length)];
+    }
+
     run({policy = 'branch', seed = 1, state = this.initial} = {}) {
       const random = randomGenerator(seed);
       const path = [];
       let tight = 0;
-      while (this.choices(state)) {
-        const moves = this.rank(state, random, false, policy !== 'visible');
-        const risky = state.tray.length >= this.capacity - 2 || !(state.free & this.wanted(state));
-        const uid = policy === 'branch' && risky && moves.length > 1 ? this.branchMove(state, moves) : moves[0].uid;
+      for(let legal=this.choices(state);legal;legal=this.choices(state)){
+        let uid;
+        if(policy==='casual')uid=this.casualMove(state,legal,random);
+        else{
+          const moves=this.rank(state,random,false,policy!=='visible');
+          const risky=state.tray.length>=this.capacity-2||!(state.free&this.wanted(state));
+          uid=policy==='branch'&&risky&&moves.length>1?this.branchMove(state,moves):moves[0].uid;
+        }
         path.push(uid);
         state = this.tap(state, uid);
         tight += state.tray.length >= this.capacity - 1;
