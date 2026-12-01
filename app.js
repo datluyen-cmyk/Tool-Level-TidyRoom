@@ -99,7 +99,18 @@ function rewind(back){
   templateDrawing=null;warmMasks();render();saveSoon();
 }
 function setSelection(ids){
-  selection=new Set(ids);selectionBounds=null;renderPanel();schedule();
+  const next=new Set(ids);
+  const uid=next.size===1?next.values().next().value:null;
+  const showStack=uid!==null&&canEdit()&&!templateDrawing&&(inspector!=='layer'||selection.size!==1||!selection.has(uid));
+  selection=next;selectionBounds=null;
+  if(showStack)inspector='layer';
+  renderPanel();
+  if(showStack){
+    const panel=$('layerPanel'),row=$('layers').querySelector(`.layer[data-uid="${CSS.escape(uid)}"]`);
+    const target=row?.closest('.layer-stack')?.querySelector('.layer-stack-header')??row;
+    if(target)panel.scrollTop+=target.getBoundingClientRect().top-panel.getBoundingClientRect().top-panel.clientTop;
+  }
+  schedule();
 }
 function setMarquee(active){
   marqueeMode=active;
@@ -797,6 +808,7 @@ function renderLayerStacks(layers){
     const header=create('label',undefined,'layer-stack-label layer-stack-header');
     const checkbox=create('input',undefined,'layer-check layer-stack-check');
     const selected=items.filter(it=>selection.has(it.uid)).length;
+    section.classList.toggle('has-selection',selected>0);
     checkbox.type='checkbox';
     checkbox.checked=selected===items.length;
     checkbox.indeterminate=selected>0&&!checkbox.checked;
@@ -989,11 +1001,10 @@ function renderPanel(){
       groupSelect($('itemGroup'),it.group,true);
       const local=layers.get(it.uid);
       $('layerBack').disabled=!local.below;$('layerFront').disabled=!local.above;
-      $('layerBack').title='Hạ xuống dưới món chồng gần nhất';$('layerFront').title='Nâng lên trên món chồng gần nhất';
     }else{
-      const locked=selection.size===level.items.length;
-      $('layerBack').disabled=$('layerFront').disabled=locked;
-      $('layerBack').title='Đưa cụm xuống dưới cùng';$('layerFront').title='Đưa cụm lên trên cùng';
+      const order=drawOrder();
+      $('layerBack').disabled=!canStepSelection(order,-1);
+      $('layerFront').disabled=!canStepSelection(order,1);
     }
     renderLayerStacks(layers);
   }else{
@@ -1064,13 +1075,25 @@ function render(){
   if(!game){clearPlayMotion();$('finish').hidden=true;}
   syncBatch();renderBatch();renderPanel();if(game)renderPlay();else renderBoxPreview();schedule();
 }
+function canStepSelection(order,offset){
+  return order.some((it,i)=>selection.has(it.uid)&&order[i+offset]&&!selection.has(order[i+offset].uid));
+}
 function arrange(offset){
   if(!canEdit()||!selection.size)return;
   const it=item();
   if(!it){
-    const order=drawOrder(),cut=order.filter(i=>selection.has(i.uid)),rest=order.filter(i=>!selection.has(i.uid));
-    const rearranged=offset>0?[...rest,...cut]:[...cut,...rest];
-    if(rearranged.some((i,index)=>i!==order[index]))patch(()=>rearranged.forEach((i,index)=>{i.layer=index;}));
+    const order=drawOrder();
+    if(!canStepSelection(order,offset))return;
+    const rearranged=[...order],slots=order.map(it=>it.layer);
+    // Sweep from the leading edge so each selected run crosses one unselected item.
+    for(let i=0;i<rearranged.length-1;i++){
+      const index=offset>0?rearranged.length-2-i:i+1;
+      const adjacent=index+offset;
+      if(selection.has(rearranged[index].uid)&&!selection.has(rearranged[adjacent].uid)){
+        [rearranged[index],rearranged[adjacent]]=[rearranged[adjacent],rearranged[index]];
+      }
+    }
+    patch(()=>rearranged.forEach((it,i)=>{it.layer=slots[i];}));
     return;
   }
   const layers=layerView??stackLayers(level.items,masks);
@@ -1823,7 +1846,11 @@ function checkpointFor(board,paths){
       if(!point){reason='Bot không thể lấy món ở lượt tiếp theo.';break;}
       const move=simulation.tapAt(...point);
       if(move.j!==uid||!['box','tray'].includes(move.kind)){reason='Lượt bấm tiếp theo không hợp lệ.';break;}
-      if(simulation.state==='lose'){reason='Lượt tiếp theo làm đầy khay.';break;}
+      if(simulation.state==='lose'){
+        reason=board.level.rule==='strict'?'Lượt tiếp theo làm đầy khay.':
+          'Sau lượt tiếp theo, khay đầy và hết món có thể cho vào hộp đang mở.';
+        break;
+      }
       points.push(point);
     }
     if(points.length>=best.points.length)best={points,reason};
@@ -1891,9 +1918,10 @@ async function checkSolvable(){
     return;
   }
   const context=level,key=solveKey(),doc=playtestDocument();
-  doc.rule='strict';
   const isCurrent=()=>level===context&&!game&&solveKey()===key;
-  editorSolveJob=doc;botStall=null;renderSolveControls();say('Đang kiểm tra theo luật đầy 5 slot chờ là thua…');
+  editorSolveJob=doc;botStall=null;renderSolveControls();
+  say(doc.rule==='strict'?'Đang kiểm tra · Đầy 5 slot chờ là thua…':
+    'Đang kiểm tra · Đầy 5 slot chờ vẫn được lấy đồ vào hộp đang mở…');
   try{
     await Promise.all([...new Set(doc.items.map(it=>it.asset))].map(getMask));
     if(!isCurrent())return;
@@ -2250,7 +2278,12 @@ function bind(){
     $(k).value=it[k];
   };
   $('itemGroup').onchange=()=>{const it=item();if(!it)return;const g=+$('itemGroup').value;patch(()=>{it.group=g;it.targetType=level.boxes.find(o=>o.group===g)?.targetType??level.items.find(i=>i!==it&&i.group===g)?.targetType??g;});};
-  $('rule').onchange=()=>patch(()=>level.rule=$('rule').value);
+  $('rule').onchange=()=>{
+    const rule=$('rule').value;
+    if(!canEdit()||drag||level.rule===rule)return;
+    patch(()=>level.rule=rule);
+    say('Đã đổi luật khay chờ. Bấm Check solvable để kiểm tra theo luật mới.');
+  };
   $('addBox').onclick=()=>{const group=+$('groupOrder').value;patch(()=>level.boxes.push({group,targetType:level.items.find(i=>i.group===group)?.targetType??group,label:label(group),count:1}));};
   $('fillBoxes').onclick=()=>generate(false);
   $('openVariants').onclick=openVariants;
@@ -2387,8 +2420,10 @@ function bind(){
         case 'f':focusSelection();break;
         case 'escape':if(marqueeMode)setMarquee(false);else setSelection([]);break;
         case 'delete':removeItem();break;
-        case '[':turn(15);break;
-        case ']':turn(-15);break;
+        case '[':if(e.shiftKey)turn(15);else arrange(-1);break;
+        case ']':if(e.shiftKey)turn(-15);else arrange(1);break;
+        case '{':turn(15);break;
+        case '}':turn(-15);break;
         case 'arrowleft':if(!selection.size)return;nudge(-step,0);break;
         case 'arrowright':if(!selection.size)return;nudge(step,0);break;
         case 'arrowup':if(!selection.size)return;nudge(0,step);break;

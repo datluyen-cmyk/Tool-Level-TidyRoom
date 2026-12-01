@@ -127,6 +127,11 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     assert.match(await page.locator('#layers .layer.active').innerText(),/L0/);
     await page.locator('#undo').click();
     assert.match(await page.locator('#layers .layer.active').innerText(),/L1/);
+    await board.focus();
+    await page.keyboard.press('[');
+    assert.match(await page.locator('#layers .layer.active').innerText(),/L0/);
+    await page.keyboard.press(']');
+    assert.match(await page.locator('#layers .layer.active').innerText(),/L1/);
     const pile=page.locator('#layers .layer-stack');
     assert.equal(await pile.count(),1);
     const pileRows=pile.locator('.layer');
@@ -989,6 +994,45 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     assert(await clusterCheck.evaluate(input=>!input.checked&&!input.indeterminate));
     await page.evaluate(async asset=>{
       const doc=newLevel();
+      doc.items=Array.from({length:5},(_,layer)=>({uid:`step-${layer}`,asset,group:11,targetType:11,
+        x:0,y:0,layer,width:100,height:85,angle:0,scaleX:1,scaleY:1}));
+      await getMask(asset);
+      openLevel(doc);setSelection(['step-1','step-2']);
+    },key);
+    const layerOrder=()=>page.evaluate(()=>drawOrder().map(it=>it.uid));
+    await board.focus();
+    await page.keyboard.press(']');
+    assert.deepEqual(await layerOrder(),['step-0','step-3','step-1','step-2','step-4']);
+    await page.keyboard.press('[');
+    assert.deepEqual(await layerOrder(),['step-0','step-1','step-2','step-3','step-4']);
+    await page.keyboard.press('[');
+    assert.deepEqual(await layerOrder(),['step-1','step-2','step-0','step-3','step-4']);
+    await page.keyboard.press('Control+z');
+    assert.deepEqual(await layerOrder(),['step-0','step-1','step-2','step-3','step-4']);
+
+    await page.evaluate(async asset=>{
+      const doc=newLevel();
+      doc.items=Array.from({length:48},(_,layer)=>{
+        const stack=Math.floor(layer/2);
+        return {uid:`jump-${layer}`,asset,group:11,targetType:11,layer,
+          x:(stack%6-2.5)*165,y:(Math.floor(stack/6)-1.5)*160,width:100,height:85,angle:0,scaleX:1,scaleY:1};
+      });
+      await getMask(asset);
+      openLevel(doc);
+    },key);
+    await page.locator('#boxTab').click();
+    const stackPoint=await page.evaluate(()=>level.items.find(it=>it.uid==='jump-19'));
+    await clickWorld(stackPoint.x+overlapPoint[0],stackPoint.y+overlapPoint[1]);
+    assert.deepEqual((await state()).selection,['jump-19']);
+    assert.equal(await page.locator('#layerTab').getAttribute('aria-pressed'),'true');
+    assert(await page.evaluate(()=>{
+      const panel=$('layerPanel'),row=$('layers').querySelector('[data-uid="jump-19"]');
+      const header=row.closest('.layer-stack').querySelector('.layer-stack-header');
+      return row.closest('.layer-stack').classList.contains('has-selection')&&panel.scrollTop>0&&
+        Math.abs(header.getBoundingClientRect().top-panel.getBoundingClientRect().top)<3;
+    }));
+    await page.evaluate(async asset=>{
+      const doc=newLevel();
       doc.rule='direct';
       doc.items=[1,2,3,3,3,3,3].map((group,layer)=>({uid:`stall-${layer}`,asset,group,targetType:group,
         x:0,y:0,layer,width:100,height:85,angle:0,scaleX:1,scaleY:1}));
@@ -1000,10 +1044,16 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
       openLevel(doc);
     },key);
     await page.locator('#checkSolvable').click();
+    await wait(()=>$('notice').textContent.includes('Có đường giải'));
+    assert.match(await page.locator('#notice').innerText(),/Khay cao nhất 5\/5/);
+    assert(await page.locator('#resumeStalled').isHidden());
+    await page.locator('#boxTab').click();
+    await page.locator('#rule').selectOption('strict');
+    await page.locator('#checkSolvable').click();
     await wait(()=>$('notice').textContent.includes('Chưa tìm thấy đường giải'));
     assert.match(await page.locator('#notice').innerText(),/4\/7 lượt/);
     await page.locator('#resumeStalled').click();
-    assert(await page.evaluate(()=>game?.state==='playing'&&game.level.rule==='strict'&&game.moves===4&&game.tray.length===4&&game.room.size===3&&level.rule==='direct'&&level.items.length===7));
+    assert(await page.evaluate(()=>game?.state==='playing'&&game.level.rule==='strict'&&game.moves===4&&game.tray.length===4&&game.room.size===3&&level.rule==='strict'&&level.items.length===7));
     await page.evaluate(()=>{const point=game.pointFor(2);tap(...point,false,false);});
     assert(await page.evaluate(()=>game.state==='lose'&&game.moves===5));
     await page.locator('#runBot').click();
@@ -1011,7 +1061,7 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     await page.locator('#resumeStalled').click();
     assert(await page.evaluate(()=>game.state==='playing'&&game.moves===4));
     await page.locator('#exitPlay').click();
-    await page.evaluate(()=>patch(()=>level.rule='strict'));
+    await page.locator('#rule').selectOption('direct');
     assert(await page.locator('#resumeStalled').isHidden());
     await page.setViewportSize({width:420,height:880});
     await wait(()=>canvas.clientHeight>550);
