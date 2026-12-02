@@ -81,6 +81,61 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
       const expected=await page.evaluate(()=>[...new Set(assetLevelPack.levels[0].items.map(it=>it.asset))].slice(0,48));
       assert.deepEqual(await page.locator('#assetList .asset-card').evaluateAll(cards=>cards.map(c=>c.dataset.path)),expected);
     }
+    const redrawPaths=await page.evaluate(async()=>{
+      const {levels:original}=await readAssetLevelPack('gdd');
+      const {levels:redraw}=await readAssetLevelPack('gdd-redraw');
+      return redraw.map((level,i)=>{
+        const originalUnity=Offline.unity(original[i]),unity=Offline.unity(level);
+        const preview=Offline.compact(level);
+        return {
+          bg:unity.bg,originalBg:originalUnity.bg,
+          itemPathsMatch:unity.content.every((item,j)=>item.art===originalUnity.content[j].art),
+          previewKeepsRedraw:preview.bgSet==='gdd-redraw'&&preview.itemSet==='gdd-redraw'&&
+            Offline.artURL(level.background.asset).includes('/Redraw/Rooms/'),
+          usesRedrawMask:unity.content[0].alpha.join()===Offline.shape(TidyGame.sorted(level.items)[0].asset).alpha.join(),
+        };
+      });
+    });
+    assert.deepEqual(redrawPaths.map(row=>row.bg),[
+      ...[1,2,3,4,5].map(i=>`Art/RoomSortOffline/Rooms/${i}.jpg`),'Art/RoomSortOffline/Rooms/bg_tidy_1.jpg',
+      ...[6,7,8,9].map(i=>`Art/RoomSortOffline/Rooms/${i}.jpg`),
+    ]);
+    assert(redrawPaths.every(row=>row.bg===row.originalBg&&row.itemPathsMatch&&row.previewKeepsRedraw&&row.usesRedrawMask));
+    assert(await page.evaluate(async()=>{
+      const {levels}=await readAssetLevelPack('gdd');
+      const original=levels[5],exported=Offline.unity(original);
+      const oldPath='Art/RoomSortOffline/Rooms/Tidy57/plant_studio.jpg';
+      for(const bg of [exported.bg,oldPath]){
+        const file=new File([JSON.stringify({...exported,bg})],'Level_6.json');
+        const imported=await Offline.importFiles([file],'auto');
+        if(imported.levels[0]?.background.asset!==original.background.asset)return false;
+      }
+      return true;
+    }));
+    const tidyNames=await page.evaluate(async()=>{
+      const {levels}=await readAssetLevelPack('gdd');
+      const examples=[[13,'62-9','ToteBag_9_Tidy'],[109,'22-6','PictureFrame_6_Tidy']];
+      const paths=[];
+      for(const [index,sourceId,id] of examples){
+        const level=levels[index],exported=Offline.unity(level);
+        const j=exported.content.findIndex(item=>item.sourceId===sourceId&&item.id===id);
+        const item=exported.content[j];
+        if(!item||item.art!==`Art/RoomSortOffline/Items/${id}.png`)return [];
+        const source=TidyGame.sorted(level.items)[j].asset;
+        if(Offline.artURL(source)!=='./'+item.art)return [];
+        const legacy=structuredClone(exported);
+        legacy.content[j].id=sourceId;
+        legacy.content[j].art=`Art/RoomSortOffline/Items/Tidy57/${sourceId}.png`;
+        for(const doc of [exported,legacy]){
+          const pack=await Offline.importFiles([new File([JSON.stringify(doc)],'level.json')],'auto');
+          if(pack.levels[0]?.items[j].asset!==source)return [];
+        }
+        paths.push(new URL(item.art,location.href).href);
+      }
+      return paths;
+    });
+    assert.equal(tidyNames.length,2);
+    assert(tidyNames.every(url=>fs.existsSync(fileURLToPath(url))));
     await page.locator('#assetLevelNumber').selectOption('1');
     assert(await page.evaluate(()=>{
       const groups=new Set(assetLevelPack.levels[1].items.map(it=>it.group));
@@ -192,9 +247,9 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     assert(namedRoundTrip.same);
     const unityDownload=page.waitForEvent('download');await page.locator('#unity').click();
     const unity=JSON.parse(fs.readFileSync(await (await unityDownload).path(),'utf8'));
-    const namedPaths=await page.evaluate(([item,bg])=>[Offline.artURL(item).slice(2),Offline.artURL(bg).slice(2)],[key,room]);
-    assert.equal(unity.bg,namedPaths[1]);
-    assert(unity.content.every(i=>i.art===namedPaths[0]&&i.id===namedRoundTrip.expected&&i.sourceId==='11-1'));
+    const namedItemPath=await page.evaluate(item=>Offline.artURL(item).slice(2),key);
+    assert.equal(unity.bg,room);
+    assert(unity.content.every(i=>i.art===namedItemPath&&i.id===namedRoundTrip.expected&&i.sourceId==='11-1'));
     if(process.env.TIDY_EXPORT_FIXTURE)fs.writeFileSync(process.env.TIDY_EXPORT_FIXTURE,JSON.stringify(unity));
     assert(Math.abs(unity.content[0].x+140)<3&&Math.abs(unity.content[0].y-120)<3);
     assert.deepEqual(unity.content.map(i=>[i.uid,i.angle]),[[0,0],[1,20]]);
