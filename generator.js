@@ -98,6 +98,34 @@ const TidyGenerator = (() => {
     return game.state === 'win' ? {points, peak:game.peak, waits} : null;
   }
 
+  const solvePolicies=['visible','chain','branch'];
+  const solveTrials=solvePolicies.flatMap(policy=>[41,42,43,44].map(seed=>({policy,seed})));
+
+  function betterProof(candidate,best){
+    return !!candidate&&(!best||candidate.peak<best.peak||candidate.peak===best.peak&&candidate.waits<best.waits);
+  }
+
+  function bestRoute(board,route,selected=null){
+    if(!route?.path)return selected;
+    if(selected?.proof.peak===board.peak&&selected.proof.waits===0)return selected;
+    const proof=verifyPlaytestRoute(board.copy(),route.path);
+    return betterProof(proof,selected?.proof)?{route,proof}:selected;
+  }
+
+  async function searchWinningRoute(board,model,isCurrent,deadline=performance.now()+8_000){
+    const search=model.searchRoute({width:24,fanOut:8});
+    let step=search.next(),lastFrame=performance.now();
+    while(!step.done&&performance.now()<deadline){
+      if(performance.now()-lastFrame>=24){
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+        if(!isCurrent())return null;
+        lastFrame=performance.now();
+      }
+      step=search.next();
+    }
+    return step.done&&isCurrent()?bestRoute(board,step.value):null;
+  }
+
   const boxTiers=['easy','medium','hard'];
   const peakTier=peak=>peak<2?0:peak<4?1:2;
   function compareDifficulty(a,b,target){
@@ -509,5 +537,6 @@ const TidyGenerator = (() => {
       draped:placements.length-quota.length,threshold};
   }
 
-  return {boxesFromLayout, polygonValid, scatter, learnLayout, synthesize, toWorld, edgeFrame, edgePose, verifyRoute, verifyPlaytestRoute};
+  return {boxesFromLayout, polygonValid, scatter, learnLayout, synthesize, toWorld, edgeFrame, edgePose,
+    verifyRoute, verifyPlaytestRoute, solvePolicies, solveTrials, betterProof, bestRoute, searchWinningRoute};
 })();

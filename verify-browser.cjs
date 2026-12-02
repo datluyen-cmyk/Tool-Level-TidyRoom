@@ -754,6 +754,7 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
       const {doc}=result;
       const board=new TidyGame.Playtest(doc,masks);
       const proof=TidyGenerator.verifyRoute(doc,masks,doc.boxes,Offline.proofRoute(doc),board.cache);
+      const replay=await analyzeSolvable(board,()=>true);
       const before=new Map(source.items.map(it=>[it.uid,it]));
       const anchors=items=>items.map(it=>`${it.x},${it.y}`).sort().join('|');
       return {
@@ -761,11 +762,13 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
         moved:doc.items.filter(it=>it.x!==before.get(it.uid).x||it.y!==before.get(it.uid).y).length,
         boundary:doc.items.every(it=>TidyGame.fitsBackground(doc.background,it)),won:!!proof,
         anchorsPreserved:anchors(doc.items)===anchors(source.items),difficultyDelta:result.difficulty.delta,
+        peaks:[proof?.peak,replay?.selected?.proof.peak,result.difficulty.measured.winningPeak,result.difficulty.routePeaks?.after],
       };
     },variantSource);
     assert(movedVariant.positions>=Math.ceil(variantSource.items.length*.35),JSON.stringify(movedVariant));
     assert.equal(movedVariant.positions,movedVariant.moved);
     assert(movedVariant.won&&movedVariant.boundary&&movedVariant.anchorsPreserved&&Math.abs(movedVariant.difficultyDelta)<=7);
+    assert(movedVariant.peaks.every(peak=>peak===movedVariant.peaks[0]));
     const pileVariant=await page.evaluate(async ()=>{
       const source=newLevel(),assets=['11-1','11-2'].map(id=>`Art/RoomSortOffline/Items/${id}.png`);
       const solid=new Map(assets.map(asset=>[asset,{maskW:1,maskH:1,alpha:[1]}]));
@@ -801,7 +804,7 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
         if(!result.doc)return {reason:result.reason};
         const proof=TidyGenerator.verifyRoute(result.doc,solid,result.doc.boxes,Offline.proofRoute(result.doc),new Map());
         return {peaks:result.difficulty.queuePeaks,mean:[result.difficulty.baseline.meanPeak,result.difficulty.measured.meanPeak],
-          peak:proof?.peak,delta:result.difficulty.delta,
+          peak:proof?.peak,scoredPeak:result.difficulty.measured.winningPeak,delta:result.difficulty.delta,
           itemsPreserved:JSON.stringify(result.doc.items)===JSON.stringify(doc.items),
           boxesPreserved:result.doc.boxes.every(box=>doc.boxes.includes(box)),doc:result.doc};
       };
@@ -814,9 +817,11 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     },key);
     assert.deepEqual(queueVariants.harder.peaks,{before:0,after:3},JSON.stringify(queueVariants.harder));
     assert.equal(queueVariants.harder.peak,3);
+    assert.equal(queueVariants.harder.scoredPeak,3);
     assert(queueVariants.harder.delta>=3&&queueVariants.harder.mean[0]<queueVariants.harder.mean[1]);
     assert.deepEqual(queueVariants.easier?.peaks,{before:3,after:0},JSON.stringify(queueVariants.easier));
     assert.equal(queueVariants.easier.peak,0);
+    assert.equal(queueVariants.easier.scoredPeak,0);
     assert(queueVariants.easier.delta<=-3&&queueVariants.easier.mean[0]>queueVariants.easier.mean[1]);
     assert([queueVariants.harder,queueVariants.easier].every(result=>result.itemsPreserved&&result.boxesPreserved));
     assert.match(queueVariants.floor,/0\/5/);
@@ -1487,6 +1492,45 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
       }
       fs.rmdirSync(folder);
     }
+    await page.evaluate(asset=>{
+      const doc=newLevel();
+      doc.items=[1,2,3].map((group,layer)=>({uid:`auto-bot-${layer}`,asset,group,targetType:group,
+        x:(layer-1)*140,y:0,layer,width:100,height:85,angle:0,scaleX:1,scaleY:1}));
+      doc.boxes=[1,2,3].map(group=>({group,targetType:group,count:1,label:`Hộp ${group}`}));
+      const first=TidyGenerator.verifyPlaytestRoute(new Playtest(doc,masks),[2,0,1]);
+      const best=TidyGenerator.verifyPlaytestRoute(new Playtest(doc,masks),[0,1,2]);
+      if(first?.peak!==1||best?.peak!==0)throw Error('Fixture must have two different verified peaks');
+      openLevel(doc);
+      const fromPlaytest=TidyBot.fromPlaytest;
+      TidyBot.fromPlaytest=board=>{
+        const model=fromPlaytest(board);
+        const run=model.run.bind(model);
+        model.run=opts=>opts.policy==='visible'&&opts.seed===41
+          ?{...run(opts),path:[2,0,1],won:true,peak:1,waits:1}
+          :{...run(opts),path:[0,1,2],won:true,peak:0,waits:0};
+        return model;
+      };
+      window.restoreAutoBotFixture=()=>{TidyBot.fromPlaytest=fromPlaytest;};
+    },key);
+    await page.locator('#checkSolvable').click();
+    await page.locator('.workfoot #solveStatus[data-state="success"]').waitFor({state:'visible'});
+    assert.match(await page.locator('#solveStatus').innerText(),/Khay cao nhất 0\/5/);
+    await page.locator('#play').click();
+    const autoBot=page.locator('#autoStepBot');
+    await autoBot.click();
+    await wait(()=>game?.moves===1&&!!autoBotJob);
+    assert.equal(await autoBot.innerText(),'Dừng tự chạy');
+    assert.equal(await page.evaluate(()=>game.peak),0);
+    await autoBot.click();
+    await wait(()=>!playMotion);
+    assert.equal(await page.evaluate(()=>game.moves),1);
+    await autoBot.click();
+    await page.locator('#finish').waitFor({state:'visible'});
+    assert.match(await page.locator('#finish').innerText(),/Khay cao nhất 0\/5/);
+    assert.equal(await page.evaluate(()=>game.moves),3);
+    assert.equal(await autoBot.getAttribute('aria-pressed'),'false');
+    await page.evaluate(()=>window.restoreAutoBotFixture());
+    await page.locator('#exitPlay').click();
     await page.setViewportSize({width:420,height:880});
     await wait(()=>canvas.clientHeight>550);
     const phoneCanvas=await board.boundingBox();

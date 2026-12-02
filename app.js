@@ -35,7 +35,7 @@ let variantJob=null,variantPack=null,variantPreview=null;
 let coverageReview=null;
 let fileTargets={},batchFileTargets=[],fileSaveBusy=false;
 const jsonFileType={description:'JSON level',accept:{'application/json':['.json']}};
-let botJob=null,botReplay=null,editorSolveJob=null,botStall=null;
+let botJob=null,botReplay=null,autoBotJob=null,editorSolveJob=null,botStall=null;
 let queuedSolve=null,solveTimer=null,solveFeedback=null,solvePopupTimer=null;
 let playHover=null;
 let editingPlaytest=null;
@@ -423,8 +423,8 @@ function describeVariant(source,result){
       result.boxPositions&&`${share(result.boxPositions,source.boxes.length)} hộp đổi lượt mở`,
   ].filter(Boolean).join(' · ');
 }
-function describeDifficulty({baseline,measured,queuePeaks}){
-  const proof=queuePeaks?` · Đỉnh khay đường thắng đã kiểm ${queuePeaks.before} → ${queuePeaks.after}/5`:'';
+function describeDifficulty({baseline,measured,queuePeaks,routePeaks=queuePeaks}){
+  const proof=routePeaks?` · Đỉnh khay đường thắng đã kiểm ${routePeaks.before} → ${routePeaks.after}/5`:'';
   return `Điểm khó theo bot ${baseline.score} → ${measured.score}/100 · Bot thắng ${baseline.won}/${baseline.trials} → ${measured.won}/${measured.trials} · Đỉnh khay trung bình ${baseline.meanPeak} → ${measured.meanPeak}/5${proof}.`;
 }
 function showVariantBoard(doc){
@@ -1785,8 +1785,15 @@ function renderBoxPreview(){
   renderBoxMatch();
 }
 function renderBotControls(){
-  $('runBot').disabled=botJob?.game===game;
-  $('stepBot').hidden=!botReplay || botReplay.index>=botReplay.points.length;
+  const planning=botJob?.game===game;
+  const hasSteps=botReplay&&botReplay.index<botReplay.points.length;
+  $('runBot').disabled=planning||!!autoBotJob;
+  $('stepBot').hidden=!hasSteps;
+  $('stepBot').disabled=!!autoBotJob;
+  $('autoStepBot').disabled=!autoBotJob&&(planning||!!botReplay&&!hasSteps);
+  $('autoStepBot').textContent=autoBotJob?'Dừng tự chạy':'Tự chạy bot';
+  $('autoStepBot').setAttribute('aria-pressed',String(!!autoBotJob));
+  scheduleAutoBot();
 }
 function renderPlay(){
   renderSolveControls();
@@ -2017,47 +2024,27 @@ function checkpointFor(board,paths){
   return best;
 }
 
-async function analyzeSolvable(board,isCurrent,{sampleAll=false}={}){
+async function analyzeSolvable(board,isCurrent,{sampleAll=false,checkedPath}={}){
   const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
-  const doc=board.level;
-  const verify=route=>{
-    const proof=route&&TidyGenerator.verifyPlaytestRoute(board.copy(),route.path);
-    return proof?{route,proof}:null;
-  };
-  const stored=!board.moves&&Offline.proofRoute(doc);
-  let selected=stored?verify({path:stored}):null;
-  if(selected&&!sampleAll)return {selected};
+  const {solveTrials,solvePolicies,bestRoute,searchWinningRoute}=TidyGenerator;
+  let selected=null;
+  if(checkedPath)selected=bestRoute(board,{path:checkedPath});
+  const stored=!board.moves&&Offline.proofRoute(board.level);
+  if(stored&&stored!==checkedPath)selected=bestRoute(board,{path:stored},selected);
+  const canStop=()=>!sampleAll&&selected?.proof.peak===board.peak&&selected.proof.waits===0;
+  if(canStop())return {selected};
   const model=TidyBot.fromPlaytest(board),passes=[];
-  const policies=['visible','chain','branch'];
-  for(const policy of policies)for(let seed=41;seed<45;seed++){
+  for(const trial of solveTrials){
     await frame();
     if(!isCurrent())return null;
-    const run={policy,...model.run({policy,seed})};
+    const run={policy:trial.policy,...model.run(trial)};
     passes.push(run);
-    if(!sampleAll&&run.won&&(selected=verify(run)))return {selected};
+    if(run.won)selected=bestRoute(board,run,selected);
+    if(canStop())return {selected};
   }
-  if(!selected){
-    const winners=passes.filter(run=>run.won).sort((a,b)=>a.peak-b.peak||a.waits-b.waits);
-    for(const run of winners){
-      selected=verify(run);
-      if(selected)break;
-    }
-  }
-  if(!selected){
-    const deadline=performance.now()+8_000;
-    const search=model.searchRoute({width:24,fanOut:8});
-    let step=search.next(),lastFrame=performance.now();
-    while(!step.done&&performance.now()<deadline){
-      if(performance.now()-lastFrame>=24){
-        await frame();
-        if(!isCurrent())return null;
-        lastFrame=performance.now();
-      }
-      step=search.next();
-    }
-    if(step.done)selected=verify(step.value);
-  }
-  const summary=policies.map((policy,i)=>
+  if(!selected)selected=await searchWinningRoute(board,model,isCurrent);
+  if(!isCurrent())return null;
+  const summary=solvePolicies.map((policy,i)=>
     `${['Gỡ 1 lớp','Gỡ theo chuỗi','Thử nhánh'][i]} ${passes.filter(run=>run.policy===policy&&run.won).length}/4`).join(' · ');
   if(selected)return {selected,summary,model};
   const paths=passes.sort((a,b)=>b.picked-a.picked).map(run=>run.path);
@@ -2077,8 +2064,8 @@ async function checkSolvable(automatic=false){
   if(matchesEditorSolve(queuedSolve)){
     clearTimeout(solveTimer);solveTimer=null;queuedSolve=null;
   }
-  const showResult=(state,message,details=message,popup=true)=>{
-    solveFeedback={...entry,state,message,details};
+  const showResult=(state,message,details=message,{popup=true,path}={})=>{
+    solveFeedback={...entry,state,message,details,path};
     if(!automatic)say(details);
     renderSolveControls();
     if(state==='error'&&popup)showSolveError(message);
@@ -2086,7 +2073,7 @@ async function checkSolvable(automatic=false){
   botStall=null;
   if(!check(level).ok){
     const message=level.items.length?'Kiểm tra chưa được · Đồ và hộp chưa khớp':'Kiểm tra chưa được · Màn chưa có đồ';
-    showResult('error',message,message,!automatic);
+    showResult('error',message,message,{popup:!automatic});
     return;
   }
   const doc=playtestDocument();
@@ -2102,9 +2089,9 @@ async function checkSolvable(automatic=false){
     if(!result||!isCurrent())return;
     recordBatchRoute(key,!!result.selected);
     if(result.selected){
-      const {points,peak}=result.selected.proof;
+      const {route,proof:{points,peak}}=result.selected;
       showResult('success',`Có đường giải · Khay cao nhất ${peak}/5`,
-        `Có đường giải · Đã kiểm tra ${points.length} lượt bấm · Khay cao nhất ${peak}/5.`);
+        `Có đường giải · Đã kiểm tra ${points.length} lượt bấm · Khay cao nhất ${peak}/5.`,{path:route.path});
     }else{
       showResult('error','Chưa tìm thấy đường giải',reportBotStall(result,board,context,key));
     }
@@ -2119,7 +2106,31 @@ async function checkSolvable(automatic=false){
   }
 }
 
-function clearBotReplay(){botReplay=null;}
+function stopAutoBot(){
+  clearTimeout(autoBotJob?.timer);
+  autoBotJob=null;
+}
+function clearBotReplay(){stopAutoBot();botReplay=null;}
+
+function scheduleAutoBot(){
+  const job=autoBotJob,replay=botReplay;
+  if(!job||job.timer!==null||!game||!replay||replay.index>=replay.points.length||botJob||playMotion?.game===game)return;
+  job.timer=setTimeout(()=>{
+    job.timer=null;
+    if(autoBotJob!==job||botReplay!==replay)return;
+    if(!stepBot()){stopAutoBot();renderBotControls();}
+  },180);
+}
+
+async function toggleAutoBot(){
+  if(autoBotJob){stopAutoBot();renderBotControls();return;}
+  if(!game||botJob)return;
+  const job=autoBotJob={timer:null};
+  if(!botReplay)await runBot();
+  if(autoBotJob!==job)return;
+  if(!botReplay||botReplay.index>=botReplay.points.length)stopAutoBot();
+  renderBotControls();
+}
 
 async function runBot(){
   if(!game||botJob?.game===game)return;
@@ -2136,15 +2147,17 @@ async function runBot(){
   try{
     await new Promise(resolve=>requestAnimationFrame(resolve));
     if(!isCurrent())return;
-    const result=await analyzeSolvable(start,isCurrent,{sampleAll:true});
+    const checkedPath=!start.moves&&matchesEditorSolve(solveFeedback)?solveFeedback.path:undefined;
+    const result=await analyzeSolvable(start,isCurrent,{sampleAll:true,checkedPath});
     if(!result||!isCurrent())return;
-    recordBatchRoute(key,!!result.selected);
+    if(!start.moves)recordBatchRoute(key,!!result.selected);
     if(result.selected){
       const {route,proof}=result.selected;
       const recovery=result.model.recovery(route.path);
       replay.points=proof.points;
       const sensitivity=recovery.samples.length ? ` · Cứu được ${recovery.samples.filter(test=>test.recovered).length}/${recovery.samples.length} nước lệch đã thử` : '';
-      say(`${result.summary} · Đường thắng đã kiểm, khay tối đa ${proof.peak}/5${sensitivity}.`);
+      const scope=start.moves?`từ lượt ${start.moves+1}, đỉnh khay của cả lần chơi`:'từ đầu màn, đỉnh khay';
+      say(`${result.summary} · Đường thắng đã kiểm ${scope} ${proof.peak}/5${sensitivity}.`);
     }else say(reportBotStall(result,start,context,key));
   }catch(error){if(isCurrent())say(error.message);}
   finally{
@@ -2167,17 +2180,20 @@ function resumeStalled(){
 }
 function stepBot(){
   const replay=botReplay;
-  if(!game||!replay||replay.index>=replay.points.length)return;
+  if(!game||!replay||replay.index>=replay.points.length)return false;
   if(!replay.index&&game!==replay.start){game=replay.start;flash=null;resetHint();renderPlay();}
   const before=game.progress();
   const [x,y]=replay.points[replay.index];
   const move=tap(x,y,true,true);
-  if(move.kind!=='box'&&move.kind!=='tray')return;
+  if(move.kind!=='box'&&move.kind!=='tray')return false;
   replay.history.push(before);replay.index++;
+  if(replay.index===replay.points.length)stopAutoBot();
   renderBotControls();
+  return true;
 }
 function undoBotStep(){
   if(!game||!botReplay?.index)return false;
+  stopAutoBot();
   clearPlayMotion();
   game.restoreProgress(botReplay.history.pop());
   botReplay.index--;
@@ -2397,8 +2413,7 @@ async function previewCoverageRepair(){
       $('coverageStatus').textContent='Đang kiểm đường thắng của bản xem trước…';
       const board=new Playtest(doc,masks);
       const route=Offline.proofRoute(review.context);
-      const proof=route&&TidyGenerator.verifyRoute(doc,masks,doc.boxes,route,board.cache);
-      const selected=proof?{route:{path:route},proof}:(await analyzeSolvable(board,isCurrent))?.selected;
+      const selected=(await analyzeSolvable(board,isCurrent,{checkedPath:route}))?.selected;
       if(!isCurrent())return;
       playtest=selected?`Đã kiểm đường thắng · Khay cao nhất ${selected.proof.peak}/5.`:'Chưa tìm thấy đường thắng.';
       if(selected)Offline.attachProof(doc,selected.route.path);
@@ -2687,7 +2702,7 @@ function bind(){
     for(const card of $('testBoxes').querySelectorAll('button.test-box'))card.disabled=!hintEnabled;
     resetHint();schedule();
   };
-  $('runBot').onclick=runBot;$('stepBot').onclick=stepBot;
+  $('runBot').onclick=runBot;$('stepBot').onclick=stepBot;$('autoStepBot').onclick=toggleAutoBot;
   $('checkSolvable').onclick=()=>checkSolvable();
   $('coverageAudit').onclick=openCoverageAudit;
   $('coverageRepair').onclick=previewCoverageRepair;

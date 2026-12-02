@@ -1,5 +1,6 @@
 const TidyVariant = (() => {
   const {sorted, Playtest, stackLayers, layoutKey, reorderSourceGeometry, fitsBackground} = TidyGame;
+  const {solveTrials,bestRoute,betterProof,searchWinningRoute}=TidyGenerator;
   const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
   const boxId = box => `${box.group}:${box.count}`;
   const queue = boxes => {
@@ -401,26 +402,42 @@ const TidyVariant = (() => {
     }
     return null;
   }
-  // Run the same policies and seeds on both layouts. Search for a proof separately.
-  const trialPanels=[[41,43,173,1709],[91,257,521,4031]].map(seeds=>
-    ['casual','visible','chain','branch'].flatMap(policy=>seeds.map(seed=>({policy,seed}))));
+  const casualTrials=[41,42,43,44].map(seed=>({policy:'casual',seed}));
+  const extraTrials=['casual','visible','chain','branch'].flatMap(policy=>
+    [91,257,521,4031].map(seed=>({policy,seed})));
 
-  function measureDifficulty(bot){
+  function sampleRoutes(board,bot=TidyBot.fromPlaytest(board)){
+    const stored=Offline.proofRoute(board.level);
+    let selected=stored?bestRoute(board,{path:stored}):null;
+    const runs=solveTrials.map(trial=>{
+      const run=bot.run(trial);
+      if(run.won)selected=bestRoute(board,run,selected);
+      return run;
+    });
+    return {bot,runs,selected};
+  }
+
+  function measureDifficulty(sample,proof=sample.selected?.proof){
+    const {bot,runs}=sample,size=bot.groups.length;
+    // Route selection uses the same trials as Playtest. Extra trials measure how often
+    // the bots stall or stay near a full tray, even when a good route exists.
+    const samples=sample.pressure??=[runs.concat(casualTrials.map(trial=>bot.run(trial))),
+      extraTrials.map(trial=>bot.run(trial))];
     let won=0,peak=0,trials=0;
-    const panels=trialPanels.map(scenarios=>{
-      let sum=0;
-      for(const trial of scenarios){
-        const result=bot.run(trial),size=bot.groups.length;
-        const pressure=.6*result.waits/size+.4*result.tight/size;
-        sum+=.45*(1-result.picked/size)+.22*Number(!result.won)+.20*result.peak/5+.13*pressure;
-        won+=Number(result.won);
-        peak+=result.peak;
+    const panels=samples.map(panel=>{
+      let sum=0,panelPeak=0;
+      for(const run of panel){
+        const pressure=.6*run.waits/size+.4*run.tight/size;
+        sum+=.45*(1-run.picked/size)+.22*Number(!run.won)+.10*run.peak/5+.13*pressure;
+        won+=Number(run.won);
+        panelPeak+=run.peak;
       }
-      trials+=scenarios.length;
-      return sum*100/scenarios.length;
+      peak+=panelPeak;
+      trials+=panel.length;
+      return sum*100/panel.length+2*(proof?.peak??panelPeak/panel.length);
     });
     const score=panels.reduce((a,b)=>a+b,0)/panels.length;
-    return {score:Math.round(score*10)/10,won,trials,meanPeak:Math.round(10*peak/trials)/10,panels};
+    return {score:Math.round(score*10)/10,won,trials,meanPeak:Math.round(10*peak/trials)/10,winningPeak:proof?.peak??null,panels};
   }
 
   function guidedRoute(bot,guide,weight){
@@ -440,9 +457,11 @@ const TidyVariant = (() => {
   function difficultyDistance(target,{baseline,measured,delta}){
     const winChange=measured.won-baseline.won;
     const panels=measured.panels.map((value,i)=>value-baseline.panels[i]);
-    if(target==='harder')return Math.max(0,3-delta,-2-Math.min(...panels))+Math.max(0,winChange-4);
-    if(target==='easier')return Math.max(0,3+delta,Math.max(...panels)-2)+Math.max(0,-winChange-4);
-    return Math.max(0,Math.abs(delta)-7,...panels.map(value=>Math.abs(value)-9))+Math.max(0,Math.abs(winChange)-8);
+    const peakChange=baseline.winningPeak===null||measured.winningPeak===null?0:measured.winningPeak-baseline.winningPeak;
+    if(target==='harder')return Math.max(0,3-delta,-2-Math.min(...panels))+Math.max(0,winChange-4)+4*Math.max(0,-peakChange);
+    if(target==='easier')return Math.max(0,3+delta,Math.max(...panels)-2)+Math.max(0,-winChange-4)+4*Math.max(0,peakChange);
+    return Math.max(0,Math.abs(delta)-7,...panels.map(value=>Math.abs(value)-9))+Math.max(0,Math.abs(winChange)-8)+
+      4*Math.max(0,Math.abs(peakChange)-1);
   }
 
   // Choose the next existing box when a slot opens, using the current room and tray.
@@ -559,11 +578,11 @@ const TidyVariant = (() => {
     }).sort((a,b)=>a.turn-b.turn).map(({box})=>box);
   }
 
-  async function changeQueue(source,masks,board,bot,baseline,originalRoute,options){
+  async function changeQueue(source,masks,board,sourceSample,options){
     const {difficulty,budget,deadline,boxSwaps,minBoxChanges,tried,report,stopped,random}=options;
     const verify=(doc,path)=>{
       const proof=path&&TidyGenerator.verifyRoute(doc,masks,doc.boxes,path,board.cache);
-      return proof?{path,peak:proof.peak}:null;
+      return proof?{path,peak:proof.peak,waits:proof.waits}:null;
     };
     const runSearch=async(search,until)=>{
       let step=search.next(),yieldAt=performance.now()+20;
@@ -590,7 +609,8 @@ const TidyVariant = (() => {
       const result=await runSearch(search,Math.min(deadline,performance.now()+budget.time*.12));
       return verify(entry.doc,result?.path);
     };
-    const original={doc:source,bot,clear:verify(source,originalRoute)};
+    const {bot,selected}=sourceSample;
+    const original={doc:source,bot,clear:selected?{path:selected.route.path,...selected.proof}:null};
     const fullLimit=source.rule==='strict'?4:5;
     // Establish the strongest baseline the budget can verify before ranking new queues.
     if(!original.clear)original.clear=(await within(original,fullLimit)).clear??await seek(original);
@@ -603,6 +623,7 @@ const TidyVariant = (() => {
     }
     if(stopped())return {cancelled:true};
     const originalPeak=original.clear.peak;
+    const baseline=measureDifficulty(sourceSample,original.clear);
     original.minimum ||= originalPeak===0;
     if((difficulty==='easier'&&originalPeak===0)||(difficulty==='harder'&&original.minimum&&originalPeak===fullLimit))
       return {reason:`Đường thắng của màn gốc đã ở đỉnh khay ${originalPeak}/5. Không còn mức ${difficulty==='easier'?'thấp':'cao'} hơn theo luật này.`};
@@ -661,6 +682,11 @@ const TidyVariant = (() => {
       report('route',i+1,total);
       await nextFrame();
       let clear=entry.clear;
+      const candidateBoard=new Playtest(entry.doc,masks);
+      candidateBoard.cache=board.cache;
+      const sample=sampleRoutes(candidateBoard,entry.bot);
+      const preferred=sample.selected;
+      if(betterProof(preferred?.proof,clear))clear={path:preferred.route.path,...preferred.proof};
       const targetLimit=difficulty==='easier'?originalPeak-1:originalPeak;
       const lower=clear?.peak<=targetLimit?{clear}:await within(entry,targetLimit);
       if(lower.clear)clear=lower.clear;
@@ -682,7 +708,7 @@ const TidyVariant = (() => {
         else confirmed=true;
       }
       if(stopped())return {cancelled:true};
-      const measured=measureDifficulty(entry.bot);
+      const measured=measureDifficulty(sample,clear);
       const delta=Math.round((measured.score-baseline.score)*10)/10;
       const comparison={baseline,measured,delta,queuePeaks:{before:originalPeak,after:clear.peak}};
       const peakDelta=clear.peak-originalPeak;
@@ -739,29 +765,34 @@ const TidyVariant = (() => {
     report('baseline',0,0);
     await nextFrame();
     if(stopped())return {cancelled:true};
-    const sourceBot=TidyBot.fromPlaytest(sourceBoard);
-    const baseline=measureDifficulty(sourceBot);
-    let originalRoute=Offline.proofRoute(source);
-    if(!originalRoute){
-      for(const policy of ['visible','chain','branch']){
-        const route=sourceBot.run({policy,seed:41});
-        if(route.won){originalRoute=route.path;break;}
-      }
-    }
+    const sourceSample=sampleRoutes(sourceBoard);
     const minBoxChanges=Math.max(2,Math.ceil(boxSwaps*1.5));
-    if(mode==='boxes')return changeQueue(source,masks,sourceBoard,sourceBot,baseline,originalRoute,
+    if(mode==='boxes')return changeQueue(source,masks,sourceBoard,sourceSample,
       {difficulty,budget,deadline,boxSwaps,minBoxChanges,tried,report,stopped,random});
+    const original=sourceSample.selected??await searchWinningRoute(sourceBoard,sourceSample.bot,()=>!stopped(),
+      Math.min(layoutDeadline,performance.now()+8_000));
+    if(stopped())return {cancelled:true};
+    if(!original&&difficulty!=='same')return {reason:'Chưa xác minh được đường thắng của màn gốc để so mức tăng hoặc giảm độ khó.'};
+    const originalRoute=original?.route.path,baseline=measureDifficulty(sourceSample,original?.proof);
     const originalSlots=new Map(order.map((it,i)=>[`${it.x},${it.y},${it.layer}`,i]));
     if(difficulty==='easier'&&baseline.score<3)
       return {reason:`Điểm khó của màn gốc đã ở mức ${baseline.score}/100. Bot chưa thể xác nhận mức giảm 3 điểm.`};
     const promising = [];
     let nearest=null;
     let nearestEntry=null;
+    const sampled=new WeakMap();
+    const samplesFor=entry=>{
+      if(!sampled.has(entry.board))sampled.set(entry.board,sampleRoutes(entry.board,entry.bot));
+      return sampled.get(entry.board);
+    };
     const finish = (entry,path,proof) => {
       const {doc, stats} = entry;
-      const measured=measureDifficulty(entry.bot??TidyBot.fromPlaytest(entry.board));
+      const sample=samplesFor(entry);
+      if(betterProof(sample.selected?.proof,proof))({route:{path},proof}=sample.selected);
+      const measured=measureDifficulty(sample,proof);
       const delta=Math.round((measured.score-baseline.score)*10)/10;
       const comparison={baseline,measured,delta};
+      if(original)comparison.routePeaks={before:original.proof.peak,after:proof.peak};
       const distance=difficultyDistance(difficulty,comparison);
       Offline.validate(doc,true);
       Offline.attachProof(doc,path);
@@ -885,15 +916,12 @@ const TidyVariant = (() => {
           }
         }
       }
-      const bot = TidyBot.fromPlaytest(board);
-      const policy = attempt % 3 === 2 ? 'branch' : attempt % 3 === 1 ? 'chain' : 'visible';
-      const run = bot.run({policy,seed:41+attempt});
-      path = run.path;
-      proof = run.won && tryRoute(board,masks,path);
-      if(proof){
-        const result=finish({...entry,bot},path,proof);
+      const {bot,runs,selected}=samplesFor(entry);
+      if(selected){
+        const result=finish(entry,selected.route.path,selected.proof);
         if(result)return result;
       }else{
+        const run=runs.reduce((best,next)=>next.picked>best.picked?next:best);
         promising.push({...entry,bot,run,guide});
         promising.sort((a,b)=>b.run.picked-a.run.picked||a.run.peak-b.run.peak);
         if(promising.length>budget.finalists)promising.pop();
@@ -992,14 +1020,19 @@ const TidyVariant = (() => {
         const doc={...entry.doc,boxes:solved.boxes};
         if(!tried.has(signature(doc))){
           Offline.validate(doc,true);
-          Offline.attachProof(doc,solved.order);
           const board=new Playtest(doc,masks);
           board.cache=entry.board.cache;
-          const measured=measureDifficulty(TidyBot.fromPlaytest(board));
+          const sample=sampleRoutes(board);
+          const selected=bestRoute(board,{path:solved.order},sample.selected);
+          if(!selected)throw Error('Bản chia lại hộp chưa có đường thắng đã kiểm.');
+          Offline.attachProof(doc,selected.route.path);
+          const measured=measureDifficulty(sample,selected.proof);
           const delta=Math.round((measured.score-baseline.score)*10)/10;
+          const comparison={baseline,measured,delta};
+          if(original)comparison.routePeaks={before:original.proof.peak,after:selected.proof.peak};
           return {
             fallback:{doc,...entry.stats,repacked:true,
-              peak:solved.peak,difficulty:{baseline,measured,delta}},
+              peak:selected.proof.peak,difficulty:comparison},
             reason:`Chưa tìm được đường thắng khi giữ số chỗ từng hộp. Có bản chia lại hộp đã kiểm đường thắng (${source.boxes.length} → ${solved.boxes.length} hộp).`,
           };
         }
