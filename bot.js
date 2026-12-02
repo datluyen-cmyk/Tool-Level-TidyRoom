@@ -28,19 +28,36 @@ const TidyBot = (() => {
         for (const cover of covers) this.below[cover.uid].push(uid);
         return {
           samples: Math.max(samples, 1), pairs,
-          covers: covers.map(cover => ({
-            ...cover, bit: this.bit[cover.uid],
-            area: cover.ratio ?? cover.bits.reduce((sum, word) => sum + countBits(word), 0) / Math.max(samples, 1),
-          })).sort((a, b) => b.area - a.area || b.uid - a.uid),
+          covers: covers.map(cover => {
+            const sampledArea = cover.bits.reduce((sum, word) => sum + countBits(word), 0) / Math.max(samples, 1);
+            return {...cover, bit: this.bit[cover.uid], sampledArea, area: cover.ratio ?? sampledArea};
+          }).sort((a, b) => b.area - a.area || b.uid - a.uid),
         };
       });
       this.coverCache = geometry.map(() => new Map());
       this.threshold = threshold;
+      this.required = new Array(groups.length).fill(0n);
+      for (let i = this.required.length - 1; i >= 0; i--) {
+        for (const cover of this.covers[i].covers) {
+          if (cover.area >= threshold && cover.sampledArea >= threshold)
+            this.required[i] |= cover.bit | this.required[cover.uid];
+        }
+      }
       groups.forEach((group, uid) => this.byGroup.set(group, (this.byGroup.get(group) ?? 0n) | this.bit[uid]));
       const remaining = (1n << BigInt(groups.length)) - 1n;
       const free = this.bit.reduce((mask, bit, uid) => this.blocked(uid, remaining) ? mask : mask | bit, 0n);
-      const boxes = [0, 1].map(index => [index < orders.length ? index : -1, 0]);
-      this.initial = {remaining, free, boxes, next: Math.min(2, orders.length), tray: [], peak: 0, waits: 0, picked: 0};
+      this.initial = this.start(remaining, free);
+    }
+
+    start(remaining, free) {
+      const boxes = [0, 1].map(index => [index < this.orders.length ? index : -1, 0]);
+      return {remaining, free, boxes, next: Math.min(2, this.orders.length), tray: [], peak: 0, waits: 0, picked: 0};
+    }
+
+    withOrders(orders) {
+      const board = Object.assign(Object.create(Board.prototype), this, {orders});
+      board.initial = board.start(this.initial.remaining, this.initial.free);
+      return board;
     }
 
     *members(mask) {
@@ -285,6 +302,86 @@ const TidyBot = (() => {
       let step=search.next();
       while(!step.done)step=search.next();
       return step.value;
+    }
+
+    canCloseWithin(state, maxPeak) {
+      const needed = maxPeak - state.tray.length;
+      const wanted = this.wanted(state);
+      const fits = blockers => {
+        for (let slots = needed; blockers; slots--) {
+          if (slots <= 0) return false;
+          blockers &= blockers - 1n;
+        }
+        return true;
+      };
+      // Before a box closes, each required blocker without an open box must sit in the
+      // tray. Ignore combined coverage and competing boxes to keep this a lower bound.
+      return state.boxes.some(([index, count]) => {
+        if (index < 0) return false;
+        const {group, count: target} = this.orders[index];
+        let left = target - count;
+        const locked = [];
+        for (const uid of this.members(state.remaining & (this.byGroup.get(group) ?? 0n))) {
+          const blockers = this.required[uid] & state.remaining & ~wanted;
+          if (!blockers) left--;
+          else if (fits(blockers)) locked.push(blockers);
+        }
+        let tested = 0;
+        const enough = (from, left, parked) => {
+          if (left <= 0) return true;
+          if (++tested > 128) return true; // Give the full search the benefit of the doubt.
+          for (let i = from; i <= locked.length - left; i++) {
+            const union = parked | locked[i];
+            if (fits(union) && enough(i + 1, left - 1, union)) return true;
+          }
+          return false;
+        };
+        return enough(0, left, 0n);
+      });
+    }
+
+    // Exhaust a tray limit when possible. A search stopped by its budget proves nothing.
+    *searchPeak(maxPeak, maxNodes) {
+      const initial = this.initial;
+      if (!this.canCloseWithin(initial, maxPeak)) return {exhausted: true};
+      const movesFor = state => {
+        const seenGroups = new Set(), wanted = this.wanted(state);
+        return this.rank(state, null, true).filter(({uid}) => {
+          const bit = this.bit[uid], group = this.groups[uid];
+          if (state.tray.length === maxPeak && !(bit & wanted)) return false;
+          if (this.below[uid].some(lower => this.bit[lower] & state.remaining)) return true;
+          // An exposed item covering nothing can trade places with any such item in its group.
+          if (seenGroups.has(group)) return false;
+          seenGroups.add(group);
+          return true;
+        });
+      };
+      const states = [{state: initial, moves: movesFor(initial), next: 0}];
+      const path = [], visited = new Set();
+      let nodes = 0;
+      while (states.length) {
+        const frame = states.at(-1);
+        if (frame.next === frame.moves.length) {
+          states.pop();
+          path.pop();
+          continue;
+        }
+        if (++nodes > maxNodes) return {exhausted: false};
+        if (nodes % 128 === 0) yield;
+        const {uid} = frame.moves[frame.next++];
+        const state = this.tap(frame.state, uid);
+        if (state.peak > maxPeak) continue;
+        if (this.won(state)) return {path: [...path, uid]};
+        const key = `${state.remaining},${state.next},${state.boxes},${state.tray}`;
+        if (visited.has(key)) continue;
+        visited.add(key);
+        if (state.tray.length >= maxPeak - 1 && !this.canCloseWithin(state, maxPeak)) continue;
+        const moves = movesFor(state);
+        if (!moves.length) continue;
+        states.push({state, moves, next: 0});
+        path.push(uid);
+      }
+      return {exhausted: true};
     }
 
     recovery(path, limit = 8) {

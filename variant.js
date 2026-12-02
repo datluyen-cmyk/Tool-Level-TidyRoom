@@ -51,8 +51,11 @@ const TidyVariant = (() => {
   function spriteFootprint(it) {
     const a=it.angle*Math.PI/180,c=Math.abs(Math.cos(a)),s=Math.abs(Math.sin(a));
     const w=Math.abs(it.width*it.scaleX),h=Math.abs(it.height*it.scaleY);
-    return {hx:(w*c+h*s)/2,hy:(w*s+h*c)/2,size:Math.sqrt(w*h)};
+    return {w,h,hx:(w*c+h*s)/2,hy:(w*s+h*c)/2,size:Math.sqrt(w*h)};
   }
+
+  const closeSize=(a,b)=>Math.max(a,b)<=1.15*Math.min(a,b);
+  const closeFootprint=(a,b)=>closeSize(a.w,b.w)&&closeSize(a.h,b.h)&&closeSize(a.hx,b.hx)&&closeSize(a.hy,b.hy);
 
   function overlap(a,b,extents) {
     const A=extents.get(a.uid),B=extents.get(b.uid);
@@ -159,9 +162,13 @@ const TidyVariant = (() => {
         if(b.items.some(it=>moved.has(it.uid)||a.items.includes(it))||a.appearance===b.appearance)continue;
         const dx=b.x-a.x,dy=b.y-a.y,span=Math.max(a.width,b.width,a.height,b.height);
         const distance=Math.hypot(dx,dy);
-        if(Math.max(a.width/b.width,b.width/a.width,a.height/b.height,b.height/a.height)>1.40||
+        if(!closeSize(a.width,b.width)||!closeSize(a.height,b.height)||
           distance<span*.65||distance>span*3.3)continue;
         const sameSize=a.items.length===b.items.length;
+        const similar=(it,other)=>closeFootprint(extents.get(it.uid),extents.get(other.uid));
+        if(sameSize?!a.items.every((it,j)=>similar(it,b.items[j])):
+          !a.items.every(it=>b.items.some(other=>similar(it,other)))||
+          !b.items.every(it=>a.items.some(other=>similar(it,other))))continue;
         const place=(from,to,dx,dy)=>from.items.map((it,j)=>({
           item:{...it,x:it.x+dx,y:it.y+dy,layer:sameSize?to.items[j].layer:it.layer},
           replaced:sameSize?to.items[j]:null,
@@ -207,11 +214,10 @@ const TidyVariant = (() => {
 
     function compatible(a,b) {
       if(a.asset===b.asset&&a.group===b.group&&a.angle===b.angle&&
-        a.scaleX===b.scaleX&&a.scaleY===b.scaleY)return false;
+        a.width===b.width&&a.height===b.height&&a.scaleX===b.scaleX&&a.scaleY===b.scaleY)return false;
       const A=extents.get(a.uid),B=extents.get(b.uid);
       if(guided&&a.group!==b.group)return false;
-      if(Math.max(A.hx/B.hx,B.hx/A.hx,A.hy/B.hy,B.hy/A.hy)>1.30||
-        Math.max(A.size/B.size,B.size/A.size)>1.20)return false;
+      if(!closeFootprint(A,B))return false;
       const mountA=mounts.get(a.uid),mountB=mounts.get(b.uid);
       if(mountA||mountB){
         if(!mountA||!mountB||a.group!==b.group||mountA.pose!==mountB.pose
@@ -508,6 +514,197 @@ const TidyVariant = (() => {
     return game.state==='win'?{doc:plan,path}:null;
   }
 
+  function queueProposals(boxes, minChanges, swaps, count, random) {
+    const proposals=new Map(),original=queue(boxes),n=boxes.length;
+    const add=orders=>{
+      const key=queue(orders);
+      if(key!==original&&!proposals.has(key)&&changedBoxSlots(boxes,orders)>=minChanges)
+        proposals.set(key,orders);
+    };
+    // Exhaust short queues. For longer queues, include distant moves and move an entire
+    // box earlier or later without disturbing the relative order of the other boxes.
+    if(n<=5){
+      const visit=(head,remaining)=>{
+        if(!remaining.length){add(head);return;}
+        for(const [i,box] of remaining.entries())visit([...head,box],remaining.filter((_,j)=>i!==j));
+      };
+      visit([],boxes);
+    }else{
+      for(let attempt=0;attempt<count*2;attempt++){
+        const from=Math.floor(random()*(attempt%2===0?2:n)),to=Math.floor(random()*n);
+        if(from===to)continue;
+        const moved=[...boxes];
+        if(attempt%3===0)[moved[from],moved[to]]=[moved[to],moved[from]];
+        else moved.splice(to,0,moved.splice(from,1)[0]);
+        add(moved);
+        add(reorderBoxes(boxes,swaps,random,attempt%2===0?Math.min(n,12):5));
+        if(proposals.size>=count)break;
+      }
+    }
+    return shuffled([...proposals.values()],random);
+  }
+
+  function queueFromRoute(boxes,groups,path,weight){
+    const turns=new Map(),assigned=new Map();
+    for(const [turn,uid] of path.entries()){
+      const group=groups[uid];
+      if(!turns.has(group))turns.set(group,[]);
+      turns.get(group).push(turn);
+    }
+    return boxes.map(box=>{
+      const from=assigned.get(box.group)??0,to=from+box.count-1;
+      assigned.set(box.group,to+1);
+      const positions=turns.get(box.group);
+      return {box,turn:positions[from]+weight*(positions[to]-positions[from])};
+    }).sort((a,b)=>a.turn-b.turn).map(({box})=>box);
+  }
+
+  async function changeQueue(source,masks,board,bot,baseline,originalRoute,options){
+    const {difficulty,budget,deadline,boxSwaps,minBoxChanges,tried,report,stopped,random}=options;
+    const verify=(doc,path)=>{
+      const proof=path&&TidyGenerator.verifyRoute(doc,masks,doc.boxes,path,board.cache);
+      return proof?{path,peak:proof.peak}:null;
+    };
+    const runSearch=async(search,until)=>{
+      let step=search.next(),yieldAt=performance.now()+20;
+      while(!step.done){
+        const now=performance.now();
+        if(stopped()||now>=until)return null;
+        if(now>=yieldAt){await nextFrame();yieldAt=performance.now()+20;}
+        step=search.next();
+      }
+      return step.value;
+    };
+    const within=async(entry,limit)=>{
+      if(limit<0)return {exhausted:true};
+      const search=entry.bot.searchPeak(limit,budget.width*900);
+      const result=await runSearch(search,Math.min(deadline,performance.now()+budget.time*.04));
+      if(result?.path){
+        const clear=verify(entry.doc,result.path);
+        return {clear:clear?.peak<=limit?clear:null};
+      }
+      return {exhausted:!!result?.exhausted};
+    };
+    const seek=async entry=>{
+      const search=entry.bot.searchRoute({width:budget.width,fanOut:budget.fanOut});
+      const result=await runSearch(search,Math.min(deadline,performance.now()+budget.time*.12));
+      return verify(entry.doc,result?.path);
+    };
+    const original={doc:source,bot,clear:verify(source,originalRoute)};
+    const fullLimit=source.rule==='strict'?4:5;
+    // Establish the strongest baseline the budget can verify before ranking new queues.
+    if(!original.clear)original.clear=(await within(original,fullLimit)).clear??await seek(original);
+    if(stopped())return {cancelled:true};
+    if(!original.clear)return {reason:'Chưa xác minh được đường thắng của màn gốc để so độ khó và đỉnh khay.'};
+    while(original.clear.peak>0){
+      const lower=await within(original,original.clear.peak-1);
+      if(!lower.clear){original.minimum=lower.exhausted;break;}
+      original.clear=lower.clear;
+    }
+    if(stopped())return {cancelled:true};
+    const originalPeak=original.clear.peak;
+    original.minimum ||= originalPeak===0;
+    if((difficulty==='easier'&&originalPeak===0)||(difficulty==='harder'&&original.minimum&&originalPeak===fullLimit))
+      return {reason:`Đường thắng của màn gốc đã ở đỉnh khay ${originalPeak}/5. Không còn mức ${difficulty==='easier'?'thấp':'cao'} hơn theo luật này.`};
+    if(difficulty==='harder'&&originalPeak===fullLimit)
+      return {reason:`Đường thắng thấp nhất tìm được của màn gốc đã dùng ${fullLimit}/5 ô. Chưa xác nhận được mức tăng; thử chế độ tìm kỹ hơn.`};
+
+    const proposals=queueProposals(source.boxes,minBoxChanges,boxSwaps,budget.layouts*4,random);
+    const candidates=[];
+    const desired=difficulty==='harder'?1:difficulty==='easier'?-1:0;
+    const inspect=(boxes,guide)=>{
+      const boxPositions=changedBoxSlots(source.boxes,boxes);
+      if(boxPositions<minBoxChanges)return;
+      const doc={...source,boxes},key=signature(doc);
+      if(tried.has(key))return;
+      tried.add(key);
+      const model=bot.withOrders(boxes);
+      const runs=['visible','chain'].map(policy=>model.run({policy,seed:41}));
+      let clear=verify(doc,guide??original.clear.path);
+      for(const run of runs){
+        if(!run.won||clear&&run.peak>=clear.peak)continue;
+        clear=verify(doc,run.path)??clear;
+      }
+      const samplePeak=runs.reduce((sum,run)=>sum+run.peak,0)/runs.length;
+      const progress=Math.max(...runs.map(run=>run.picked))/source.items.length;
+      const peak=clear?.peak??samplePeak,difference=peak-originalPeak;
+      const rank=desired?desired*difference+.2*desired*samplePeak:-Math.abs(difference);
+      const blocksLowPeak=desired===1&&!model.canCloseWithin(model.initial,originalPeak);
+      candidates.push({doc,bot:model,clear,boxPositions,rank:rank+1.2*progress+Number(!!clear)+3*Number(blocksLowPeak)});
+    };
+    if(desired<=0&&source.boxes.length>5){
+      for(const weight of [0,.5,1])inspect(queueFromRoute(source.boxes,bot.groups,original.clear.path,weight));
+      for(const bias of [.2,1.3]){
+        const adapted=adaptQueue(source,masks,source.boxes,board.cache,random,bias,original.clear.path);
+        if(adapted)inspect(adapted.doc.boxes,adapted.path);
+      }
+    }
+    let yieldAt=performance.now()+24;
+    const proposalDeadline=performance.now()+Math.max(0,deadline-performance.now())*.45;
+    for(const [i,boxes] of proposals.entries()){
+      if(stopped())return {cancelled:true};
+      if(performance.now()>=proposalDeadline&&i>=5)break;
+      if(performance.now()>=yieldAt){
+        report('queue',i+1,proposals.length);
+        await nextFrame();
+        yieldAt=performance.now()+24;
+      }
+      inspect(boxes);
+    }
+    const total=Math.min(candidates.length,budget.finalists*5+5);
+    let nearest=null,bestDistance=Infinity;
+    const sourceLimits=new Map();
+    candidates.sort((a,b)=>b.rank-a.rank);
+    for(const [i,entry] of candidates.slice(0,total).entries()){
+      if(stopped())return {cancelled:true};
+      if(performance.now()>=deadline)break;
+      report('route',i+1,total);
+      await nextFrame();
+      let clear=entry.clear;
+      const targetLimit=difficulty==='easier'?originalPeak-1:originalPeak;
+      const lower=clear?.peak<=targetLimit?{clear}:await within(entry,targetLimit);
+      if(lower.clear)clear=lower.clear;
+      if(!clear)clear=targetLimit===fullLimit?null:(await within(entry,fullLimit)).clear;
+      if(!clear&&i<budget.finalists)clear=await seek(entry);
+      if(!clear)continue;
+
+      let confirmed=false;
+      if(desired===1)confirmed=clear.peak>originalPeak&&!!lower.exhausted;
+      else if(desired===-1&&clear.peak<originalPeak){
+        if(original.minimum)confirmed=true;
+        else{
+          if(!sourceLimits.has(clear.peak))sourceLimits.set(clear.peak,(await within(original,clear.peak)).exhausted);
+          confirmed=sourceLimits.get(clear.peak);
+        }
+      }else if(desired===0&&clear.peak===originalPeak){
+        const tighter=await within(entry,originalPeak-1);
+        if(tighter.clear)clear=tighter.clear;
+        else confirmed=true;
+      }
+      if(stopped())return {cancelled:true};
+      const measured=measureDifficulty(entry.bot);
+      const delta=Math.round((measured.score-baseline.score)*10)/10;
+      const comparison={baseline,measured,delta,queuePeaks:{before:originalPeak,after:clear.peak}};
+      const peakDelta=clear.peak-originalPeak;
+      const pressureDelta=measured.meanPeak-baseline.meanPeak;
+      const pressureError=desired?Math.max(0,-desired*pressureDelta):Math.max(0,Math.abs(pressureDelta)-.5);
+      const distance=difficultyDistance(difficulty,comparison)+pressureError+
+        (desired?5*Math.max(0,1-desired*peakDelta):5*Math.abs(peakDelta))+Number(!confirmed)*5;
+      if(distance>=bestDistance)continue;
+      Offline.validate(entry.doc,true);
+      Offline.attachProof(entry.doc,clear.path);
+      nearest={doc:entry.doc,boxPositions:entry.boxPositions,peak:clear.peak,difficulty:comparison};
+      if(distance===0)return nearest;
+      bestDistance=distance;
+    }
+    if(stopped())return {cancelled:true};
+    if(nearest){
+      const {queuePeaks,delta}=nearest.difficulty;
+      return {fallback:nearest,reason:`Chưa xác nhận được mức độ khó đã chọn. Bản gần nhất có đường thắng ở đỉnh khay ${queuePeaks.before} → ${queuePeaks.after}/5, điểm khó theo bot ${delta>0?'+':''}${delta}.`};
+    }
+    return {reason:'Chưa tìm được thứ tự hộp khác có đường thắng trong thời gian đã chọn.'};
+  }
+
   async function make(source, masks, {
     mode = 'both', strength = 2, template = {zones:[],edges:[]}, rails = [], exclude = new Set(),
     difficulty = 'same', effort = 'deep', stopped = () => false, progress = () => {}, random = Math.random,
@@ -551,6 +748,9 @@ const TidyVariant = (() => {
         if(route.won){originalRoute=route.path;break;}
       }
     }
+    const minBoxChanges=Math.max(2,Math.ceil(boxSwaps*1.5));
+    if(mode==='boxes')return changeQueue(source,masks,sourceBoard,sourceBot,baseline,originalRoute,
+      {difficulty,budget,deadline,boxSwaps,minBoxChanges,tried,report,stopped,random});
     const originalSlots=new Map(order.map((it,i)=>[`${it.x},${it.y},${it.layer}`,i]));
     if(difficulty==='easier'&&baseline.score<3)
       return {reason:`Điểm khó của màn gốc đã ở mức ${baseline.score}/100. Bot chưa thể xác nhận mức giảm 3 điểm.`};
@@ -575,7 +775,6 @@ const TidyVariant = (() => {
     };
     let largestMove=0,mostBoxChanges=0;
     const countBoxChanges=boxes=>changedBoxSlots(source.boxes,boxes);
-    const minBoxChanges=Math.max(2,Math.ceil(boxSwaps*1.5));
     for (let attempt = 0; attempt < budget.layouts; attempt++) {
       await nextFrame();
       if (stopped()) return {cancelled:true};

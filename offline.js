@@ -12,7 +12,9 @@ const Offline = (() => {
   const roomBackgrounds = new Map(catalog.backgrounds.filter(row => row.palette).map(row => [row.id, row]));
   const stem = value => String(value ?? '').split(/[\\/]/).at(-1).replace(/\.(?:json|gz|jpe?g|webp|png)$/gi, '');
   const keyFor = value => String(value).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '').slice(0, 70) || 'level';
-  const exportPaths = new Map(Object.entries(window.TIDY_GDD_TIDY_ART ?? {}));
+  const gddTidyArt = new Map(Object.entries(window.TIDY_GDD_TIDY_ART ?? {}));
+  const exportPaths = new Map(gddTidyArt);
+  const gddRoomPaths = new Map((window.TIDY_GDD_BACKGROUNDS ?? []).map((path,i)=>[path,`${prefix}Rooms/bg_tidy_${i+1}.jpg`]));
   const namedItems = new Map(), namedRooms = new Map();
   const bundledItems = new Map();
   for (const [rows,aliases,folder] of [[items,namedItems,'Items'],[rooms,namedRooms,'Rooms']]) {
@@ -29,6 +31,14 @@ const Offline = (() => {
       if (exportPaths.has(row.path)) aliases.set(exportPaths.get(row.path),row);
     }
   }
+  const tidyItemNames = new Map();
+  for (const [original,path] of gddTidyArt) {
+    const row = items.get(original);
+    if (!row) continue;
+    tidyItemNames.set(original,stem(path));
+    namedItems.set(`${prefix}Items/Tidy57/${original.split('/').at(-1)}`,row);
+  }
+  for (const [original,alias] of gddRoomPaths) namedRooms.set(alias,rooms.get(original));
 
   function shape(path) {
     const row = items.get(path);
@@ -41,6 +51,18 @@ const Offline = (() => {
   function artURL(path) {
     const local = exportPaths.get(path) ?? items.get(path)?.url ?? rooms.get(path)?.url ?? path;
     return './' + local.split('/').map(encodeURIComponent).join('/');
+  }
+
+  function unityItemPath(row) {
+    const original = row.family === 'gdd-redraw' ? row.replaces[0] : row.path;
+    return exportPaths.get(original) ?? original;
+  }
+
+  function unityRoomPath(row) {
+    const original = row.family === 'gdd-redraw' ? rooms.get(row.replaces) : row;
+    if (original.palette) return original.path;
+    if (gddRoomPaths.has(original.path)) return gddRoomPaths.get(original.path);
+    return exportPaths.get(original.path) ?? original.path;
   }
 
   function number(value, field, min, max) {
@@ -438,14 +460,14 @@ const Offline = (() => {
       const art = items.get(asset);
       const cursor = cursors.get(group) ?? 0;
       cursors.set(group,cursor+1);
-      return {id:art.displayName ?? art.id,sourceId:art.id,art:exportPaths.get(asset) ?? asset,uid,type:targetType ?? group,sourceType:group,x,y,angle,width,height,scaleX,scaleY,
+      return {id:tidyItemNames.get(asset) ?? art.displayName ?? art.id,sourceId:art.id,art:unityItemPath(art),uid,type:targetType ?? group,sourceType:group,x,y,angle,width,height,scaleX,scaleY,
         box:slots.get(group)[cursor],maskW,maskH,alpha};
     });
     const bg = level.background;
     const geometry = TidyGame.sourceGeometry(level);
     if (geometry) content.forEach((item,i)=>Object.assign(item,geometry[i]));
     return {key:level.key,levelName:level.name,name:level.name,source:level.rule === 'strict'?'Happy':'RoomSort',
-      bg:exportPaths.get(bg.asset) ?? bg.asset,bgSize:[bg.width,bg.height],bgPosX:bg.cameraX ?? 0,coverageMode:geometry?'source':'art',blockThreshold:.045,
+      bg:unityRoomPath(rooms.get(bg.asset)),bgSize:[bg.width,bg.height],bgPosX:bg.cameraX ?? 0,coverageMode:geometry?'source':'art',blockThreshold:.045,
       artTheme:bg.asset.startsWith(prefix) ? 'RoomSort' : 'TidyRoom',order,content,issues:[],proof:proofRoute(level) ?? []};
   }
 

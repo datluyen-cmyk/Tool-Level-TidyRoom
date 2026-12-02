@@ -29,6 +29,7 @@ let variantJob=null,variantPack=null,variantPreview=null;
 let fileTargets={},batchFileTargets=[],fileSaveBusy=false;
 const jsonFileType={description:'JSON level',accept:{'application/json':['.json']}};
 let botJob=null,botReplay=null,editorSolveJob=null,botStall=null;
+let autoCheckEnabled=false,queuedSolve=null,solveTimer=null,solveFeedback=null,solvePopupTimer=null;
 let playHover=null;
 let editingPlaytest=null;
 let showHitArea=false,hitProbe=null,legacyHitActive=false;
@@ -73,6 +74,7 @@ function openLevel(doc,position=-1,targets={},persist=true){
   endDrag(null,true);
   fileTargets=position<0?targets:(batchFileTargets[position]??={});
   hitProbe=null;legacyHitActive=false;
+  clearTimeout(solveTimer);solveTimer=null;queuedSolve=null;solveFeedback=null;
   level=doc;batchPos=position;selection=new Set();pending=null;paletteGesture=null;ghost=null;game=null;history=[];future=[];drag=null;flash=null;view={zoom:1,dx:0,dy:0};
   editingPlaytest=null;clearBotReplay();botStall=null;selectedBox=null;
   templateDrawing=null;scatterGroups.clear();
@@ -80,12 +82,13 @@ function openLevel(doc,position=-1,targets={},persist=true){
 }
 function patch(fn){
   if(!canEdit()||drag)return;
-  const before=snapshot();fn();
+  const before=snapshot(),beforeRule=legacyHitActive;fn();
   const changed=Object.keys(level).some(key=>key==='items'||key==='boxes'
     ? JSON.stringify(before.level[key])!==JSON.stringify(level[key])
     : before.level[key]!==level[key]);
   if(!changed)return;
   stash(before);render();saveSoon();
+  if(solveKey(before.level,beforeRule)!==solveKey())queueSolvabilityCheck();
 }
 function snapshot(){
   return {level:{...level,items:level.items.map(i=>({...i})),boxes:level.boxes.map(b=>({...b}))},selection};
@@ -99,9 +102,11 @@ function rewind(back){
   if(editingPlaytest&&!canContinuePlaytest(src.at(-1).level)){
     say('Mốc hoàn tác này thay đổi đồ đã dọn hoặc hộp đã mở.');return;
   }
+  const before=solveKey();
   dest.push(snapshot());({level,selection}=src.pop());$('title').value=level.name;
   if(editingPlaytest)selection=new Set([...selection].filter(uid=>!editingPlaytest.pickedGroups.has(uid)));
   templateDrawing=null;warmMasks();render();saveSoon();
+  if(before!==solveKey())queueSolvabilityCheck();
 }
 function setSelection(ids){
   const next=new Set(ids);
@@ -393,8 +398,9 @@ function describeVariant(source,result){
       result.boxPositions&&`${share(result.boxPositions,source.boxes.length)} hộp đổi lượt mở`,
   ].filter(Boolean).join(' · ');
 }
-function describeDifficulty({baseline,measured}){
-  return `Điểm khó theo bot ${baseline.score} → ${measured.score}/100 · Bot thắng ${baseline.won}/${baseline.trials} → ${measured.won}/${measured.trials} · Đỉnh khay trung bình ${baseline.meanPeak} → ${measured.meanPeak}/5.`;
+function describeDifficulty({baseline,measured,queuePeaks}){
+  const proof=queuePeaks?` · Đỉnh khay đường thắng đã kiểm ${queuePeaks.before} → ${queuePeaks.after}/5`:'';
+  return `Điểm khó theo bot ${baseline.score} → ${measured.score}/100 · Bot thắng ${baseline.won}/${baseline.trials} → ${measured.won}/${measured.trials} · Đỉnh khay trung bình ${baseline.meanPeak} → ${measured.meanPeak}/5${proof}.`;
 }
 function showVariantBoard(doc){
   editingPlaytest=null;
@@ -427,8 +433,9 @@ function renderVariantPreview(){
   $('variantPreviewTitle').textContent=preview.showOriginal?'Đang xem màn gốc':
     preview.editing?'Đang chỉnh bản nháp':edited?'Bản nháp đã chỉnh tay':preview.generated?'Bản sinh chưa áp dụng':
       preview.result.repacked?'Bản chia lại hộp · đã kiểm đường thắng':
-        preview.result.offTarget?'Bản đã kiểm đường thắng · lệch độ khó mục tiêu':'Bản biến tấu chưa lưu';
-  $('variantPreviewMetrics').textContent=edited?'Bố cục bản nháp đã thay đổi. Mở Playtest và chạy bot để kiểm tra lại.':
+        preview.result.offTarget?(preview.result.difficulty.queuePeaks?
+          'Bản gần nhất · chưa xác nhận độ khó mục tiêu':'Bản đã kiểm đường thắng · lệch độ khó mục tiêu'):'Bản biến tấu chưa lưu';
+  $('variantPreviewMetrics').textContent=edited?'Bố cục bản nháp đã thay đổi. Kiểm tra đường giải trên thanh công cụ.':
     preview.generated?preview.result.description:
       `${describeVariant(preview.source,preview.result)} · ${describeDifficulty(preview.result.difficulty)}`;
   $('variantCompare').textContent=preview.showOriginal?(preview.generated?'Xem bản sinh':'Xem bản biến tấu'):'Xem màn gốc';
@@ -794,7 +801,7 @@ async function generate(scatterLayout){
       say(`${verified} ${actual===difficulty?actualLabel:`Mục tiêu ${targetLabel}, bản gần nhất ${actualLabel}`} · Khay cao nhất ${result.peak}/5 · ${result.waits} lượt vào khay.`);
     }
   }catch(e){say(e.message);}
-  finally{generationBusy=false;$('play').disabled=false;renderPanel();renderVariantPreview();}
+  finally{generationBusy=false;$('play').disabled=false;renderPanel();renderVariantPreview();renderSolveControls();}
 }
 
 function renderLayerStacks(layers){
@@ -1634,6 +1641,7 @@ function endDrag(e,cancel=false){
     const original=g.items[0];
     for(const key of ['x','y','angle','scaleX','scaleY'])$(key).value=original[key];
   }
+  renderSolveControls();
   schedule();
 }
 canvas.addEventListener('pointerup',e=>endDrag(e));canvas.addEventListener('pointercancel',e=>endDrag(e,true));
@@ -1881,10 +1889,34 @@ function playtestDocument(){
   return doc;
 }
 
-function solveKey(){
-  const order=sorted(level.items);
-  return JSON.stringify([TidyGame.layoutKey(order),order.map(it=>it.group),level.boxes.map(box=>[box.group,box.count]),
-    level.rule,legacyHitActive]);
+function solveKey(doc=level,legacy=legacyHitActive){
+  const order=sorted(doc.items);
+  return JSON.stringify([TidyGame.layoutKey(order),order.map(it=>it.group),doc.boxes.map(box=>[box.group,box.count]),
+    doc.rule,legacy]);
+}
+
+function matchesEditorSolve(entry){
+  return !!entry&&level===entry.context&&solveKey()===entry.key;
+}
+
+function queueSolvabilityCheck(){
+  if(!autoCheckEnabled)return;
+  clearTimeout(solveTimer);solveTimer=null;
+  queuedSolve={context:level,key:solveKey()};
+  solveFeedback={...queuedSolve,state:'pending',message:'Chờ kiểm tra đường giải…'};
+  renderSolveControls();
+}
+
+function canStartEditorSolve(){
+  return level&&!game&&!playingLoad&&!generationBusy&&!editorSolveJob&&!drag&&!busyImport;
+}
+
+function scheduleQueuedSolve(){
+  if(!autoCheckEnabled||solveTimer!==null||!canStartEditorSolve()||!matchesEditorSolve(queuedSolve))return;
+  solveTimer=setTimeout(()=>{
+    solveTimer=null;
+    if(autoCheckEnabled&&canStartEditorSolve()&&matchesEditorSolve(queuedSolve))void checkSolvable(true);
+  },200);
 }
 
 function currentBotStall(){
@@ -1894,14 +1926,33 @@ function currentBotStall(){
 }
 
 function renderSolveControls(){
-  const check=$('checkSolvable'),resume=$('resumeStalled');
-  check.hidden=!!game;
+  const check=$('checkSolvable'),auto=$('autoCheckSolvable'),resume=$('resumeStalled');
+  check.hidden=auto.hidden=!!game;
+  auto.setAttribute('aria-pressed',String(autoCheckEnabled));
+  auto.classList.toggle('active',autoCheckEnabled);
   check.disabled=playingLoad||generationBusy||!!editorSolveJob;
   check.textContent=editorSolveJob?'Đang tìm đường giải…':'Check solvable';
   const stall=currentBotStall();
   resume.hidden=!stall;
   resume.disabled=playingLoad||generationBusy||!!editorSolveJob||botJob?.game===game;
   if(stall)resume.title=`Dừng trước lượt ${(stall.start?.moves??0)+stall.points.length+1} · ${stall.reason}`;
+  const status=$('solveStatus'),report=!game&&matchesEditorSolve(solveFeedback)?solveFeedback:null;
+  status.hidden=!report;
+  if(report?.state!=='error')$('solvePopup').hidden=true;
+  if(report){
+    status.dataset.state=report.state;
+    status.title=report.details??report.message;
+    if(status.textContent!==report.message)status.textContent=report.message;
+  }
+  scheduleQueuedSolve();
+}
+
+function showSolveError(message){
+  const popup=$('solvePopup');
+  clearTimeout(solvePopupTimer);
+  popup.textContent=message;
+  popup.hidden=false;
+  solvePopupTimer=setTimeout(()=>{popup.hidden=true;},4500);
 }
 
 // Keep only turns the HTML Playtest can replay. The losing tap stays available to change.
@@ -1979,19 +2030,31 @@ function reportBotStall(result,board,context,key){
   const doc=board.level,start=board.moves?board.copy():null;
   botStall={...result.checkpoint,doc,start,level:context,key};
   const {points,reason}=botStall;
-  say(`Chưa tìm thấy đường giải. Bot đi được ${(start?.moves??0)+points.length}/${doc.items.length} lượt trước khi kẹt. ${reason}`);
+  return `Chưa tìm thấy đường giải. Bot đi được ${(start?.moves??0)+points.length}/${doc.items.length} lượt trước khi kẹt. ${reason}`;
 }
 
-async function checkSolvable(){
-  if(!level||game||playingLoad||generationBusy||editorSolveJob||drag||busyImport)return;
+async function checkSolvable(automatic=false){
+  if(!canStartEditorSolve())return;
+  const context=level,key=solveKey(),entry={context,key};
+  if(matchesEditorSolve(queuedSolve)){
+    clearTimeout(solveTimer);solveTimer=null;queuedSolve=null;
+  }
+  const showResult=(state,message,details=message)=>{
+    solveFeedback={...entry,state,message,details};
+    if(!automatic)say(details);
+    renderSolveControls();
+    if(state==='error')showSolveError(message);
+  };
+  botStall=null;
   if(!check(level).ok){
-    say(level.items.length?'Chưa thể kiểm tra. Tổng chỗ trong hộp phải khớp số đồ của từng nhóm.':'Chưa thể kiểm tra. Màn chưa có đồ.');
+    const message=level.items.length?'Kiểm tra chưa được · Đồ và hộp chưa khớp':'Kiểm tra chưa được · Màn chưa có đồ';
+    showResult('error',message);
     return;
   }
-  const context=level,key=solveKey(),doc=playtestDocument();
-  const isCurrent=()=>level===context&&!game&&solveKey()===key;
-  editorSolveJob=doc;botStall=null;renderSolveControls();
-  say(doc.rule==='strict'?'Đang kiểm tra · Đầy 5 slot chờ là thua…':
+  const doc=playtestDocument();
+  const isCurrent=()=>!game&&(!automatic||autoCheckEnabled)&&matchesEditorSolve(entry);
+  editorSolveJob={automatic};
+  showResult('pending','Đang kiểm tra đường giải…',doc.rule==='strict'?'Đang kiểm tra · Đầy 5 slot chờ là thua…':
     'Đang kiểm tra · Đầy 5 slot chờ vẫn được lấy đồ vào hộp đang mở…');
   try{
     await Promise.all([...new Set(doc.items.map(it=>it.asset))].map(getMask));
@@ -2001,10 +2064,20 @@ async function checkSolvable(){
     if(!result||!isCurrent())return;
     if(result.selected){
       const {points,peak}=result.selected.proof;
-      say(`Có đường giải · Đã kiểm tra ${points.length} lượt bấm · Khay cao nhất ${peak}/5.`);
-    }else reportBotStall(result,board,context,key);
-  }catch(error){if(isCurrent())say(error.message);}
-  finally{editorSolveJob=null;renderSolveControls();}
+      showResult('success',`Có đường giải · Khay cao nhất ${peak}/5`,
+        `Có đường giải · Đã kiểm tra ${points.length} lượt bấm · Khay cao nhất ${peak}/5.`);
+    }else{
+      showResult('error','Chưa tìm thấy đường giải',reportBotStall(result,board,context,key));
+    }
+  }catch(error){if(isCurrent())showResult('error',error.message);}
+  finally{
+    editorSolveJob=null;
+    // Resume a check interrupted by Playtest or by viewing the original draft.
+    if(autoCheckEnabled&&!queuedSolve&&!isCurrent()&&solveFeedback?.context===context&&solveFeedback.key===key&&solveFeedback.state==='pending'){
+      queuedSolve=entry;
+    }
+    renderSolveControls();
+  }
 }
 
 function clearBotReplay(){botReplay=null;}
@@ -2032,7 +2105,7 @@ async function runBot(){
       replay.points=proof.points;
       const sensitivity=recovery.samples.length ? ` · Cứu được ${recovery.samples.filter(test=>test.recovered).length}/${recovery.samples.length} nước lệch đã thử` : '';
       say(`${result.summary} · Đường thắng đã kiểm, khay tối đa ${proof.peak}/5${sensitivity}.`);
-    }else reportBotStall(result,start,context,key);
+    }else say(reportBotStall(result,start,context,key));
   }catch(error){if(isCurrent())say(error.message);}
   finally{
     if(botJob===replay)botJob=null;
@@ -2112,7 +2185,8 @@ async function importPack(job,status=$('importStatus'),targets={}){
     say(`Đã nhập ${p.levels.length} màn${p.rejected.length?` · ${p.rejected.length} lỗi` : ''}. Chọn màn ở hàng phía trên.`);
     if(p.rejected.length)openReport();
   }catch(e){status.textContent=e.message;}finally{
-    busyImport=false;for(const k of ['allGdd','allGddRedraw','allTidy','allRoomNew','chooseFiles'])$(k).disabled=false;
+    busyImport=false;renderSolveControls();
+    for(const k of ['allGdd','allGddRedraw','allTidy','allRoomNew','chooseFiles'])$(k).disabled=false;
     $('allRoom').disabled=!Offline.sources.roomsort.length;$('allHappy').disabled=!Offline.sources.happy.length;
   }
 }
@@ -2343,7 +2417,7 @@ function bind(){
       if(level!==target||game||playingLoad||drag)return;
       if(!legacyHitGeometry(target)){say('Collider GDD gốc chỉ khớp với bố cục ban đầu của màn.');return;}
       legacyHitActive=!legacyHitActive;
-      showHitArea=true;hitProbe=null;render();
+      showHitArea=true;hitProbe=null;render();queueSolvabilityCheck();
       say(legacyHitActive?'Đang xem collider GDD gốc trên ảnh vẽ lại. Bấm Playtest để chơi thử.':
         'Đang xem vùng chạm tính từ ảnh vẽ lại. Bấm Playtest để chơi thử.');
     }catch(error){say(error.message);}
@@ -2443,7 +2517,15 @@ function bind(){
     resetHint();schedule();
   };
   $('runBot').onclick=runBot;$('stepBot').onclick=stepBot;
-  $('checkSolvable').onclick=checkSolvable;
+  $('checkSolvable').onclick=()=>checkSolvable();
+  $('autoCheckSolvable').onclick=()=>{
+    autoCheckEnabled=!autoCheckEnabled;
+    if(!autoCheckEnabled){
+      if(queuedSolve||editorSolveJob?.automatic)solveFeedback=null;
+      clearTimeout(solveTimer);solveTimer=null;queuedSolve=null;
+    }
+    renderSolveControls();
+  };
   $('resumeStalled').onclick=resumeStalled;
   $('library').onclick=()=>{
     $('importStatus').textContent='';$('loadDialog').showModal();
