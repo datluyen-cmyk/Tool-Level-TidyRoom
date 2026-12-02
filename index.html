@@ -24,7 +24,7 @@
    <div><strong id="variantPreviewTitle"></strong><div id="variantPreviewMetrics"></div></div>
    <div class="inline flex-wrap"><button id="variantEdit" aria-pressed="false">Edit mode</button><button id="variantCompare" aria-pressed="false">Xem màn gốc</button><button id="variantDiscard" class="warning">Xóa bản này</button><button id="variantSave" class="primary">Lưu bản này</button></div>
   </div>
-  <div class="playbar" id="playbar" hidden><div class="test-controls"><button id="runBot">Chạy bot</button><button id="stepBot" hidden>Bước bot</button><button id="hintToggle" class="active" aria-pressed="true">Hint: Bật</button><button id="restart">Chơi lại</button><button id="exitPlay">Về xếp đồ</button></div></div>
+  <div class="playbar" id="playbar" hidden><div class="test-controls" id="playControls"><button id="runBot">Chạy bot</button><button id="stepBot" hidden title="Ctrl+Z để hoàn tác một bước bot">Bước bot</button><button id="restart">Chơi lại</button><button id="editPlay">Chỉnh sửa</button><button id="exitPlay">Về xếp đồ</button></div><div class="test-controls" id="playEditControls" hidden><button id="retestLevel" class="primary">Tiếp tục Playtest</button><button id="exitPlayEdit">Về xếp đồ</button></div><div class="test-controls"><button id="hintToggle" class="active" aria-pressed="true">Hint: Bật</button></div></div>
   <div id="viewport" class="viewport">
    <canvas id="board" tabindex="0" aria-label="Khu vực xếp và chơi thử level"></canvas>
    <div class="board-hud"><div id="testBoxes" aria-label="Hộp đang mở" hidden></div><p id="boxMatch" role="status" hidden></p><div id="testTray" aria-label="Khay chờ" hidden></div></div>

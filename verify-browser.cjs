@@ -223,13 +223,55 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     await page.locator('#finish').waitFor({state:'visible'});assert.match(await page.locator('#finish').innerText(),/Đã dọn sạch!/);
     assert.equal(await page.locator('#testBoxes .empty-box-slot').count(),2);
     assert.equal(await page.locator('.play-flight').count(),0);
+    await page.locator('#restart').click();
+    const botBoardState=()=>page.evaluate(()=>({
+      moves:game.moves,state:game.state,room:[...game.room],tray:game.tray,boxes:game.boxes,
+      delivered:game.delivered,historyLength:history.length
+    }));
+    const beforeBot=await botBoardState();
     await page.locator('#runBot').click();
     await wait(()=>document.querySelector('#notice').textContent.includes('Đường thắng đã kiểm'));
     assert.match(await page.locator('#notice').innerText(),/Gỡ theo chuỗi 4\/4/);
+    await page.locator('#stepBot').waitFor({state:'visible'});
+    await page.waitForTimeout(700);
+    assert.deepEqual(await botBoardState(),beforeBot);
+    assert.equal(await page.evaluate(()=>botReplay.index),0);
     await page.locator('#stepBot').click();
+    await wait(()=>!playMotion&&game.moves===1&&botReplay.index===1);
+    const firstBotStep=await botBoardState();
+    const preparedReplay=await page.evaluateHandle(()=>botReplay);
+    const botBox=page.locator('#testBoxes button.test-box').first();
+    await botBox.click();
+    assert(await page.evaluate(()=>boxHint&&game.moves===1&&botReplay.index===1));
+    await clickWorld(0,300);
+    await page.locator('#runBot').click();
+    assert.deepEqual(await botBoardState(),firstBotStep);
+    assert(await page.evaluate(previous=>botReplay===previous&&botReplay.index===1,preparedReplay));
     await page.locator('#stepBot').click();
     await page.locator('#finish').waitFor({state:'visible'});
     assert.match(await page.locator('#finish').innerText(),/Đã dọn sạch!/);
+    const wonByBot=await botBoardState();
+    assert.equal(wonByBot.moves,2);
+    assert.equal(await page.evaluate(()=>botReplay.index),2);
+
+    await page.keyboard.press('Control+z');
+    await page.locator('#finish').waitFor({state:'hidden'});
+    assert.deepEqual(await botBoardState(),firstBotStep);
+    assert.equal(await page.evaluate(()=>botReplay.index),1);
+    await page.keyboard.press('Control+z');
+    assert.deepEqual(await botBoardState(),beforeBot);
+    assert.equal(await page.evaluate(()=>botReplay.index),0);
+
+    await page.locator('#runBot').click();
+    assert.deepEqual(await botBoardState(),beforeBot);
+    assert(await page.evaluate(previous=>botReplay===previous&&botReplay.index===0,preparedReplay));
+    await page.locator('#stepBot').click();
+    await wait(()=>!playMotion);
+    assert.deepEqual(await botBoardState(),firstBotStep);
+    await page.locator('#stepBot').click();
+    await page.locator('#finish').waitFor({state:'visible'});
+    assert.deepEqual(await botBoardState(),wonByBot);
+    await preparedReplay.dispose();
     await page.locator('#exitPlay').click(); assert.match(await page.locator('#summary').innerText(),/2 món/);
     await page.locator('#checkSolvable').click();
     await page.locator('.workfoot #solveStatus[data-state="success"]').waitFor({state:'visible'});
@@ -590,8 +632,19 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     assert.equal(await page.locator('#variantEdit').getAttribute('aria-pressed'),'false');
     await page.locator('#play').click();await page.locator('#playbar').waitFor({state:'visible'});
     assert.equal(await page.evaluate(uid=>game.items.find(it=>it.uid===uid).x,draftStart.uid),draftStart.x+10);
+    await page.locator('#editPlay').click();
+    assert(await page.locator('#retestLevel').isVisible());
+    assert(await page.locator('#runBot').isHidden());
+    await page.evaluate(uid=>setSelection([uid]),draftStart.uid);
+    await page.locator('#x').fill(String(draftStart.x+20));
+    await page.locator('#x').press('Tab');
+    await page.locator('#retestLevel').click();
+    await page.locator('#editPlay').waitFor({state:'visible'});
+    assert(await page.evaluate(({uid,x})=>game.moves===0&&game.items.find(it=>it.uid===uid).x===x+20,draftStart));
     await page.locator('#hintToggle').click();
     assert.equal(await page.locator('#hintToggle').getAttribute('aria-pressed'),'false');
+    const hintBox=page.locator('#testBoxes button.test-box').first();
+    assert(await hintBox.isDisabled());
     await page.waitForTimeout(3100);
     assert.equal(await page.evaluate(()=>hintItem),null);
     await page.locator('#hintToggle').click();
@@ -599,6 +652,11 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     assert(await page.evaluate(()=>game.box(game.items[hintItem].group)>=0&&!!game.pointFor(hintItem)));
     await page.evaluate(()=>{const [x,y]=game.pointFor(hintItem);tap(x,y);});
     assert.equal(await page.evaluate(()=>hintItem),null);
+    await wait(()=>!playMotion);
+    const boxState=await page.evaluate(()=>({moves:game.moves,group:game.order(game.boxes[0]).group}));
+    await hintBox.click();
+    assert(await page.evaluate(({moves,group})=>boxHint?.group===group&&game.moves===moves,boxState));
+    await wait(()=>!boxHint);
     await page.locator('#variantDiscard').click();
     assert(await page.locator('#playbar').isHidden());
     assert.equal(await page.evaluate(()=>batch.levels.length),2);
@@ -1153,6 +1211,102 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
       return row.closest('.layer-stack').classList.contains('has-selection')&&panel.scrollTop>0&&
         Math.abs(header.getBoundingClientRect().top-panel.getBoundingClientRect().top)<3;
     }));
+
+    const initialEditItems=await page.evaluate(asset=>{
+      const doc=newLevel();
+      const placements=[['delivered',1,-230,100],['waiting',3,-40,120],['edited',1,150,-80],
+        ['cover',2,150,-80],['other',2,-230,-150]];
+      doc.items=placements.map(([uid,group,x,y],layer)=>({uid,asset,group,targetType:group,x,y,layer,
+        width:100,height:85,angle:0,scaleX:1,scaleY:1}));
+      doc.boxes=[1,2,3].map(group=>({group,targetType:group,count:group===3?1:2,label:`Hộp ${group}`}));
+      openLevel(doc);
+      return doc.items;
+    },key);
+    await page.locator('#play').click();
+    await page.locator('#editPlay').waitFor({state:'visible'});
+    const pickByUid=uid=>page.evaluate(uid=>{
+      const index=game.items.findIndex(it=>it.uid===uid),point=game.pointFor(index);
+      return point?tap(...point,false,false).kind:null;
+    },uid);
+    assert.equal(await pickByUid('delivered'),'box');
+    assert.equal(await pickByUid('waiting'),'tray');
+    const playProgress=()=>page.evaluate(()=>{
+      const board=game??editingPlaytest.board;
+      return {
+        room:[...board.room].map(i=>board.items[i].uid).sort(),tray:board.tray.map(i=>board.items[i].uid),
+        log:board.log.map(({j,kind})=>[board.items[j].uid,kind]),boxes:board.boxes,next:board.next,
+        moves:board.moves,delivered:board.delivered,peak:board.peak,state:board.state
+      };
+    });
+    const beforeEdit=await playProgress();
+    assert.deepEqual(beforeEdit.tray,['waiting']);
+    assert.equal(beforeEdit.boxes[0].count,1);
+    assert.equal(beforeEdit.moves,2);
+    await page.locator('#editPlay').click();
+    assert.equal(await page.locator('#retestLevel').innerText(),'Tiếp tục Playtest');
+    await page.locator('#layerTab').click();
+    const editRows=page.locator('#layers .layer[data-uid]');
+    assert.deepEqual((await editRows.evaluateAll(rows=>rows.map(row=>row.dataset.uid))).sort(),beforeEdit.room);
+    assert.deepEqual(await page.evaluate(()=>drawOrder().map(it=>it.uid).sort()),beforeEdit.room);
+    const editHintToggle=page.locator('#hintToggle');
+    const editHintBox=page.locator('#testBoxes button.test-box').first();
+    assert(await editHintToggle.isVisible());
+    assert.equal(await editHintToggle.getAttribute('aria-pressed'),'true');
+    await editHintBox.click();
+    assert.equal(await page.evaluate(()=>boxHint?.group),1);
+    const highlightedSprites=await page.evaluate(asset=>{
+      const sprite=getImage(asset),drawImage=ctx.drawImage;
+      let count=0;
+      ctx.drawImage=function(image,...args){
+        if(image===sprite&&this.shadowBlur>0)count++;
+        return drawImage.call(this,image,...args);
+      };
+      try{draw();}finally{ctx.drawImage=drawImage;}
+      return count;
+    },key);
+    assert.equal(highlightedSprites,1);
+    assert.deepEqual(await playProgress(),beforeEdit);
+    await editHintToggle.click();
+    assert(await editHintBox.isDisabled());
+    assert.equal(await page.evaluate(()=>boxHint),null);
+    await editHintToggle.click();
+    await editHintBox.press('Enter');
+    assert.equal(await page.evaluate(()=>boxHint?.group),1);
+    await wait(()=>!boxHint);
+    assert.deepEqual(await playProgress(),beforeEdit);
+    await page.locator('#layers .layer[data-uid="edited"]').click();
+    await page.locator('#layerFront').click();
+    await page.locator('#x').fill('170');
+    await page.locator('#x').press('Tab');
+    await page.locator('#retestLevel').click();
+    await page.locator('#editPlay').waitFor({state:'visible'});
+    assert.deepEqual(await playProgress(),beforeEdit);
+    assert.equal(await page.locator('#testTray .slot img').count(),1);
+    assert.equal(await page.locator('#testBoxes .box-amount').first().innerText(),'1/2');
+    assert(await page.evaluate(()=>{
+      const edited=game.items.findIndex(it=>it.uid==='edited');
+      return game.items[edited].x===170&&edited>game.items.findIndex(it=>it.uid==='cover');
+    }));
+    assert.equal(await pickByUid('edited'),'box');
+    const afterEditPick=await playProgress();
+    assert.deepEqual(afterEditPick.tray,[]);
+    assert.equal(afterEditPick.delivered,3);
+    assert.equal(afterEditPick.moves,3);
+    await page.locator('#runBot').click();
+    await page.locator('#stepBot').waitFor({state:'visible'});
+    assert.deepEqual(await playProgress(),afterEditPick);
+    await page.locator('#stepBot').click();
+    await page.waitForFunction(()=>!playMotion&&botReplay?.index===1);
+    const afterEditedBotStep=await playProgress();
+    assert.equal(afterEditedBotStep.moves,afterEditPick.moves+1);
+    assert.equal(afterEditedBotStep.room.length,afterEditPick.room.length-1);
+    await page.keyboard.press('Control+z');
+    assert.deepEqual(await playProgress(),afterEditPick);
+    await page.locator('#exitPlay').click();
+    assert.equal(await page.evaluate(()=>drawOrder().length),initialEditItems.length);
+    assert.deepEqual(await page.evaluate(()=>level.items.filter(it=>it.uid==='delivered'||it.uid==='waiting')),
+      initialEditItems.filter(it=>it.uid==='delivered'||it.uid==='waiting'));
+
     await page.evaluate(async asset=>{
       const doc=newLevel();
       doc.rule='direct';
