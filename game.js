@@ -207,6 +207,35 @@ class Playtest{
     this.boxes.forEach(b=>this.assign(b));
   }
   assign(b){b.index=this.next<this.level.boxes.length?this.next++:-1;b.count=0;}
+  progress(){
+    return {moves:this.moves,peak:this.peak,delivered:this.delivered,state:this.state,next:this.next,
+      tray:[...this.tray],boxes:this.boxes.map(box=>({...box})),logLength:this.log.length};
+  }
+  restoreProgress({moves,peak,delivered,state,next,tray,boxes,logLength}){
+    for(const {j} of this.log.splice(logLength))this.room.add(j);
+    this.room=new Set([...this.room].sort((a,b)=>a-b));
+    Object.assign(this,{moves,peak,delivered,state,next,tray,boxes});
+  }
+  copy(){
+    return Object.assign(Object.create(Playtest.prototype),this,{
+      room:new Set(this.room),tray:[...this.tray],boxes:this.boxes.map(box=>({...box})),log:[...this.log]
+    });
+  }
+  continueFrom(previous){
+    const indexById=new Map(this.items.map((it,index)=>[it.uid,index]));
+    const remap=index=>indexById.get(previous.items[index].uid);
+    const {moves,peak,delivered,next,tray,boxes}=previous.progress();
+    Object.assign(this,{moves,peak,delivered,next,tray:tray.map(remap),boxes,
+      log:previous.log.map(entry=>({...entry,j:remap(entry.j)}))});
+    for(const {j} of this.log)this.room.delete(j);
+    for(const box of this.boxes)if(box.index<0)this.assign(box);
+    this.settle();
+    this.updateState();
+  }
+  updateState(){
+    this.state=this.delivered===this.items.length?'win':
+      this.tray.length===5&&(this.level.rule==='strict'||!this.direct())?'lose':'playing';
+  }
   order(b){return this.level.boxes[b.index];}
   box(group){let best=-1;this.boxes.forEach((b,i)=>{if(this.order(b)?.group===group&&(best<0||b.count>this.boxes[best].count))best=i});return best;}
   coverData(uid){
@@ -307,8 +336,7 @@ class Playtest{
       this.tray.push(j);
     }
     this.peak=Math.max(this.peak,this.tray.length);this.settle(effects);
-    if(this.delivered===this.items.length)this.state='win';
-    else if(this.tray.length===5&&(this.level.rule==='strict'||!this.direct()))this.state='lose';
+    this.updateState();
     const result={kind:b?'box':'tray',j};this.log.push(result);return result;
   }
 }

@@ -81,6 +81,10 @@ const TidyGenerator = (() => {
   function verifyRoute(level, masks, boxes, order, coverCache) {
     const game = new Playtest({...level, boxes}, masks);
     game.cache = coverCache;
+    return verifyPlaytestRoute(game,order);
+  }
+
+  function verifyPlaytestRoute(game,order) {
     const points = [];
     let waits=0;
     for (const i of order) {
@@ -505,5 +509,5 @@ const TidyGenerator = (() => {
       draped:placements.length-quota.length,threshold};
   }
 
-  return {boxesFromLayout, polygonValid, scatter, learnLayout, synthesize, toWorld, edgeFrame, edgePose, verifyRoute};
+  return {boxesFromLayout, polygonValid, scatter, learnLayout, synthesize, toWorld, edgeFrame, edgePose, verifyRoute, verifyPlaytestRoute};
 })();

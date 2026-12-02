@@ -146,6 +146,7 @@ dialog{width:min(570px,calc(100% - 28px));padding:0;border:1px solid var(--line)
 .layer.drop-above::after{top:-3px}
 .layer.drop-below::after{bottom:-3px}
 #testBoxes:not(.editor-boxes) .test-box{width:clamp(94px,18vw,140px);transform-origin:center 55%}
+#testBoxes:not(.editor-boxes) button.test-box{pointer-events:auto;text-align:left;justify-content:start;color:var(--ink)}
 .empty-box-slot{visibility:hidden}
 .play-flight{position:absolute;top:0;left:0;z-index:2;max-width:none;max-height:none;object-fit:fill;pointer-events:none;will-change:transform,opacity}
 .assets,.inspect{position:relative}
