@@ -38,7 +38,7 @@ def packed_alpha(image):
 def prepare_image(job):
     row, source, copy = job
     with Image.open(source) as im:
-        output = HERE / row['path']
+        output = HERE / 'Art' / 'Original' / Path(row['path']).relative_to('Art')
         if copy:
             if not output.exists() or output.stat().st_mtime < source.stat().st_mtime:
                 output.parent.mkdir(parents=True, exist_ok=True)
@@ -56,7 +56,7 @@ def prepare_image(job):
 
 def bundle_file(path):
     source = legacy.ROOT / path
-    output = HERE / path
+    output = HERE / 'Art' / 'Original' / Path(path).relative_to('Art')
     if not output.exists() or output.stat().st_mtime < source.stat().st_mtime:
         output.parent.mkdir(parents=True, exist_ok=True)
         copy2(source, output)

@@ -146,6 +146,13 @@ function opaquePoints(g){
   return points;
 }
 
+function artCover(points,upper){
+  const bits=new Uint32Array(Math.ceil(points.length/32));
+  let count=0;
+  points.forEach(([x,y],i)=>{if(hit(upper,x,y)){bits[i>>>5]|=1<<(i&31);count++;}});
+  return count?{bits,count}:null;
+}
+
 function stackLayers(items,masks){
   const order=sorted(items);
   const shapes=order.map(it=>geometry(it,masks.get(it.asset)));
@@ -212,8 +219,7 @@ class Playtest{
     const g=this.geom[uid],points=opaquePoints(g),covers=[];
     for(let j=uid+1;j<this.geom.length;j++){
       const p=this.geom[j];if(!boundsOverlap(g,p))continue;
-      const bits=new Uint32Array(Math.ceil(points.length/32));let n=0;
-      points.forEach(([x,y],i)=>{if(hit(p,x,y)){bits[i>>>5]|=1<<(i&31);n++}});if(n)covers.push({j,bits});
+      const cover=artCover(points,p);if(cover)covers.push({j,bits:cover.bits});
     }
     const result={all:points.length,covers};this.cache.set(uid,result);return result;
   }
@@ -306,5 +312,6 @@ class Playtest{
     const result={kind:b?'box':'tray',j};this.log.push(result);return result;
   }
 }
-return {sorted, ROUND, fitsBackground, itemBounds, stackLayers, itemAt, check, Playtest, layoutKey, sourceGeometry, reorderSourceGeometry};
+return {sorted, ROUND, fitsBackground, itemBounds, stackLayers, itemAt, check, Playtest, layoutKey, sourceGeometry, reorderSourceGeometry,
+  geometry, boundsOverlap, opaquePoints, artCover, coverThreshold, bitCount};
 })();

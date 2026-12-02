@@ -64,7 +64,7 @@ for(const level of original.levels){
 }
 
 for(const asset of [...items,...backgrounds])
-  assert(fs.statSync(path.join(tool,asset)).isFile(),`Missing RoomSort art: ${asset}`);
+  assert(fs.statSync(path.join(tool,'Art','Original',asset.slice('Art/'.length))).isFile(),`Missing RoomSort art: ${asset}`);
 
 fs.mkdirSync(output,{recursive:false});
 fs.mkdirSync(path.join(output,'Levels'));

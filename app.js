@@ -8,12 +8,18 @@ const clone=obj=>structuredClone(obj);
 const inPalette=asset=>asset.palette || asset.tidy57Addon;
 const normalize=s=>s.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,'').replaceAll('đ','d');
 const slug=s=>normalize(s).replace(/[^a-z0-9_-]+/g,'-').replace(/^[-_]+|[-_]+$/g,'').slice(0,65)||'level';
-const assetURL=Offline.artURL;
+const gddUpdatedKey='roomsort-tidy57-gdd-updated-137';
+let previewArtChoice=null,artRevision=0;
+function activeArtSource(){
+  return previewArtChoice??(batch?.key===gddUpdatedKey||level?.background.asset.includes('/Redraw/')?'new':'original');
+}
+const assetURL=(key,mode=activeArtSource())=>Offline.artURL(key,mode)+(artRevision?`?art=${artRevision}`:'');
 const say=s=>{$('notice').textContent=s};
 const canvasDropMessage='Thả món đồ trong vùng canvas.';
 const coordinateMessage='Tọa độ vượt phạm vi lưu của level.';
 const validItemPosition=({x,y})=>Math.abs(x)<=1e7&&Math.abs(y)<=1e7;
 let catalog,level=null,assetLookup=new Map(),groupNames=new Map(),batch=null,batchPos=-1,pending=null,game=null,playingLoad=false;
+let listedBatch=null;
 let standardGroups=[];
 let selection=new Set(),clipboard=[],pasteOffset=0,marqueeMode=false,showPortrait=false;
 let history=[],future=[],kind='items',assetPage=0,showGrid=true,showBoxes=true,inspector='layer',space=false,drag=null,flash=null;
@@ -26,10 +32,11 @@ let draggedLayer=null,layerDrop=null;
 const inspectorTabs=['layer','box','generate','json'];
 let templates={},templateDrawing=null,scatterGroups=new Set(),generationBusy=false;
 let variantJob=null,variantPack=null,variantPreview=null;
+let coverageReview=null;
 let fileTargets={},batchFileTargets=[],fileSaveBusy=false;
 const jsonFileType={description:'JSON level',accept:{'application/json':['.json']}};
 let botJob=null,botReplay=null,editorSolveJob=null,botStall=null;
-let autoCheckEnabled=false,queuedSolve=null,solveTimer=null,solveFeedback=null,solvePopupTimer=null;
+let queuedSolve=null,solveTimer=null,solveFeedback=null,solvePopupTimer=null;
 let playHover=null;
 let showHitArea=false,hitProbe=null,legacyHitActive=false;
 let playMotion=null;
@@ -41,9 +48,16 @@ const boundsOnly=new Map();
 const ready=()=>!!level;
 
 function getImage(key){
-  if(!images.has(key)){const img=new Image();img.onload=schedule;img.src=assetURL(key);images.set(key,img)}return images.get(key);
+  const url=assetURL(key);
+  if(!images.has(url)){const img=new Image();img.onload=schedule;setArtImage(img,key,url);images.set(url,img)}
+  return images.get(url);
 }
-function thumb(key,alt=''){const i=create('img');i.src=assetURL(key);i.alt=alt;i.loading='lazy';return i}
+function setArtImage(img,key,url=assetURL(key)){
+  const original=assetURL(key,'original');
+  img.onerror=url===original?null:()=>{img.onerror=null;img.src=original;};
+  img.src=url;
+}
+function thumb(key,alt=''){const i=create('img');i.alt=alt;i.loading='lazy';setArtImage(i,key);return i}
 async function getMask(key){
   if(!masks.has(key))masks.set(key,Offline.shape(key));
   return masks.get(key);
@@ -120,8 +134,6 @@ function setSelection(ids){
 function setMarquee(active){
   marqueeMode=active;
   canvas.classList.toggle('marquee-ready',active);
-  $('marqueeSelect').setAttribute('aria-pressed',String(active));
-  $('marqueeSelect').classList.toggle('active',active);
   if(active)cancelPlacement();
 }
 function selectItem(uid,multi){
@@ -285,9 +297,22 @@ async function resetSize(items){
   }catch(e){say(`Không lấy được cỡ đồ: ${e.message}`);}
 }
 function renderBatch(){
-  $('batchbar').hidden=!batch||game!==null||!!variantPreview;if(!batch||variantPreview)return;
-  const select=$('batchLevel');if(select.options.length!==batch.levels.length)select.replaceChildren(...batch.levels.map((l,i)=>option(i,`${i+1}. ${l.name} · ${l.items.length} món`)));
-  if(batchPos>=0){select.value=batchPos;select.options[batchPos].textContent=`${batchPos+1}. ${level.name} · ${level.items.length} món`;}
+  $('batchbar').hidden=!batch||game!==null||!!variantPreview;
+  if(!batch){listedBatch=null;return;}
+  if(variantPreview||game)return;
+  const failures=batch.routeFailures;
+  if(failures?.[batchPos]&&failures[batchPos].key!==solveKey(level,false))delete failures[batchPos];
+  const levelLabel=(doc,i)=>`${i+1}. ${doc.name} · ${doc.items.length} món`+
+    (failures?.[i]?' · [Chưa tìm thấy đường giải]':'');
+  const select=$('batchLevel');
+  if(listedBatch!==batch||select.options.length!==batch.levels.length){
+    select.replaceChildren(...batch.levels.map((doc,i)=>option(i,levelLabel(doc,i))));
+    listedBatch=batch;
+  }
+  if(batchPos>=0){
+    select.value=batchPos;
+    select.options[batchPos].textContent=levelLabel(level,batchPos);
+  }
 }
 function label(group){return groupNames.get(group)??`Nhóm ${group}`}
 function knownGroups(){
@@ -327,7 +352,7 @@ function renderGenerator(){
   $('templateHint').textContent=drawing?templateInstructions():'';
   const sprite=$('edgeSpritePreview');
   sprite.hidden=drawing!=='edge'||!templateDrawing?.asset;
-  if(!sprite.hidden)sprite.src=assetURL(templateDrawing.asset);
+  if(!sprite.hidden)setArtImage(sprite,templateDrawing.asset);
   const list=$('templateList');list.replaceChildren();
   const template=currentTemplate();
   const useZones=usesMarkedZones(template);
@@ -422,15 +447,22 @@ function renderVariantPreview(){
   $('variantPreviewBar').hidden=!preview;
   if(!preview)return;
   const edited=hasDraftGameplayEdits(preview);
+  const coverage=preview.result.coverage;
+  const auditCurrent=coverage&&solveKey(preview.draft,false)===solveKey(preview.result.doc,false)&&
+    preview.draft.background.asset===preview.result.doc.background.asset;
+  $('coverageRemaining').hidden=!auditCurrent||preview.showOriginal||!!game||
+    !(coverage.audit.rows.length||coverage.audit.limited.length);
   $('variantPreviewTitle').textContent=preview.showOriginal?'Đang xem màn gốc':
-    preview.editing?'Đang chỉnh bản nháp':edited?'Bản nháp đã chỉnh tay':preview.generated?'Bản sinh chưa áp dụng':
+    preview.editing?'Đang chỉnh bản nháp':coverage?'Xem trước vị trí đã chỉnh':edited?'Bản nháp đã chỉnh tay':preview.generated?'Bản sinh chưa áp dụng':
       preview.result.repacked?'Bản chia lại hộp · đã kiểm đường thắng':
         preview.result.offTarget?(preview.result.difficulty.queuePeaks?
           'Bản gần nhất · chưa xác nhận độ khó mục tiêu':'Bản đã kiểm đường thắng · lệch độ khó mục tiêu'):'Bản biến tấu chưa lưu';
-  $('variantPreviewMetrics').textContent=edited?'Bố cục bản nháp đã thay đổi. Kiểm tra đường giải trên thanh công cụ.':
+  $('variantPreviewMetrics').textContent=auditCurrent?preview.result.description:
+    edited?'Bố cục bản nháp đã thay đổi. Kiểm tra đường giải trên thanh công cụ.':
     preview.generated?preview.result.description:
       `${describeVariant(preview.source,preview.result)} · ${describeDifficulty(preview.result.difficulty)}`;
-  $('variantCompare').textContent=preview.showOriginal?(preview.generated?'Xem bản sinh':'Xem bản biến tấu'):'Xem màn gốc';
+  $('variantCompare').textContent=preview.showOriginal?(coverage?'Xem bản đã chỉnh':preview.generated?'Xem bản sinh':'Xem bản biến tấu'):
+    coverage?'Xem ảnh cũ':'Xem màn gốc';
   $('variantCompare').setAttribute('aria-pressed',String(preview.showOriginal));
   $('variantSave').textContent=preview.generated?'Áp dụng vào màn':preview.rowIndex<0?'Lưu bản này':'Giữ trong bộ';
   const unavailable=playingLoad||generationBusy;
@@ -456,7 +488,8 @@ function finishVariantPreview(save){
       selection=new Set();selectedBox=null;pending=null;ghost=null;
     });
     render();
-    say(save?'Đã áp dụng bản sinh. Có thể Hoàn tác.':'Đã bỏ bản sinh xem trước.');
+    if(preview.result.coverage)say(save?'Đã áp dụng bản xem trước. Có thể hoàn tác.':'Đã bỏ bản xem trước.');
+    else say(save?'Đã áp dụng bản sinh. Có thể Hoàn tác.':'Đã bỏ bản sinh xem trước.');
     return;
   }
   if(preview.rowIndex>=0){
@@ -978,13 +1011,6 @@ function renderPanel(){
   const reference=level.reference,info=$('referenceInfo');
   info.hidden=reference?.source!=='tidy57';
   if(!info.hidden)info.textContent=`Tidy Room 57 · ${['Normal','Hard','Super Hard'][reference.difficulty]} · ${reference.timeLimit}s gốc`;
-  const redrawCount=level.items.filter(it=>assetLookup.get(it.asset)?.family==='gdd-redraw').length;
-  $('redrawInfo').hidden=batch?.key!==redrawPackKey&&!redrawCount;
-  if(!$('redrawInfo').hidden){
-    const unchanged=level.items.length-redrawCount;
-    $('redrawInfo').textContent=`${redrawCount}/${level.items.length} món dùng ảnh vẽ lại`+
-      (unchanged?` · ${unchanged} món dùng ảnh gốc`:'');
-  }
   $('fitAll').disabled=!level.items.length||!!game;
   for(const tab of inspectorTabs){
     const active=inspector===tab;
@@ -1050,6 +1076,7 @@ function renderBoxBalance(){
 }
 function render(){
   if(!level)return;
+  $('artSource').value=activeArtSource();
   layerView=null;editorOrder=null;selectionBounds=null;
   canvas.classList.toggle('play-mode',!!game);
   const originalHit=$('legacyHit');
@@ -1063,16 +1090,16 @@ function render(){
   if(!game||playHover?.game!==game)playHover=null;
   if(variantPreview&&!variantPreview.showOriginal)variantPreview.draft=level;
   const editable=!!canEdit();
+  $('coverageAudit').disabled=!editable||!!variantPreview||!level.items.length;
   $('title').disabled=!editable;
-  $('marqueeSelect').disabled=!editable;
   $('editorMode').textContent=game?'02 / PLAYTEST':variantPreview?(editable?'02 / CHỈNH BẢN NHÁP':'02 / XEM TRƯỚC'):'02 / XẾP LEVEL';
   $('play').textContent=game?'■ Dừng test':'▶ Playtest';
-  $('undo').disabled=!editable||!history.length;$('redo').disabled=!editable||!future.length;
   $('playbar').hidden=!game;$('grid').hidden=!!game;$('toggleBoxes').hidden=!!game;
   $('editHelp').hidden=!!game;
-  for(const k of ['new','library','openLevelFile'])$(k).disabled=!editable||!!variantPreview;
+  for(const k of ['new','library','openLevelFile','openLevelFolder'])$(k).disabled=!editable||!!variantPreview;
   renderFileButtons();
-  document.querySelector('.assets').inert=!!variantPreview&&!editable;
+  for(const region of document.querySelectorAll('.assets :is(.asset-tabs,.filters,.asset-list,.pager,.sidebar-divider)'))
+    region.inert=!!variantPreview&&!editable;
   for(const tab of ['layer','box'])$(`${tab}Panel`).inert=!!variantPreview&&!editable;
   $('generatePanel').inert=!!variantPreview;
   renderVariantPreview();
@@ -1649,7 +1676,9 @@ function boxCard(order,count,position){
   if(it)icon.append(thumb(it.asset));
   const text=create('span');
   const amount=order?`${count}/${order.count}`:'';
-  text.append(create('strong',order?.label||'Đã xong'),create('span',editor?`${position} · ${order.count} chỗ`:amount,'box-amount'));
+  const suffix=position%100>=11&&position%100<=13?'th':(['th','st','nd','rd'][position%10]??'th');
+  const caption=editor?`${position}${suffix} - ${order.count} ${order.count===1?'slot':'slots'}`:amount;
+  text.append(create('strong',order?.label||'Đã xong'),create('span',caption,'box-amount'));
   if(order)card.title=order.label;
   if(editor){
     card.type='button';
@@ -1821,7 +1850,19 @@ function playtestDocument(){
 function solveKey(doc=level,legacy=legacyHitActive){
   const order=sorted(doc.items);
   return JSON.stringify([TidyGame.layoutKey(order),order.map(it=>it.group),doc.boxes.map(box=>[box.group,box.count]),
-    doc.rule,legacy]);
+    doc.rule,legacy,!!TidyGame.sourceGeometry(doc)]);
+}
+
+function recordBatchRoute(key,found){
+  if(!batch||batchPos<0||variantPreview||legacyHitActive)return;
+  if(found){
+    if(!batch.routeFailures?.[batchPos])return;
+    delete batch.routeFailures[batchPos];
+  }else{
+    (batch.routeFailures??={})[batchPos]={key};
+  }
+  renderBatch();
+  saveSoon();
 }
 
 function matchesEditorSolve(entry){
@@ -1829,7 +1870,6 @@ function matchesEditorSolve(entry){
 }
 
 function queueSolvabilityCheck(){
-  if(!autoCheckEnabled)return;
   clearTimeout(solveTimer);solveTimer=null;
   queuedSolve={context:level,key:solveKey()};
   solveFeedback={...queuedSolve,state:'pending',message:'Chờ kiểm tra đường giải…'};
@@ -1841,10 +1881,10 @@ function canStartEditorSolve(){
 }
 
 function scheduleQueuedSolve(){
-  if(!autoCheckEnabled||solveTimer!==null||!canStartEditorSolve()||!matchesEditorSolve(queuedSolve))return;
+  if(solveTimer!==null||!canStartEditorSolve()||!matchesEditorSolve(queuedSolve))return;
   solveTimer=setTimeout(()=>{
     solveTimer=null;
-    if(autoCheckEnabled&&canStartEditorSolve()&&matchesEditorSolve(queuedSolve))void checkSolvable(true);
+    if(canStartEditorSolve()&&matchesEditorSolve(queuedSolve))void checkSolvable(true);
   },200);
 }
 
@@ -1855,10 +1895,8 @@ function currentBotStall(){
 }
 
 function renderSolveControls(){
-  const check=$('checkSolvable'),auto=$('autoCheckSolvable'),resume=$('resumeStalled');
-  check.hidden=auto.hidden=!!game;
-  auto.setAttribute('aria-pressed',String(autoCheckEnabled));
-  auto.classList.toggle('active',autoCheckEnabled);
+  const check=$('checkSolvable'),resume=$('resumeStalled');
+  check.hidden=!!game;
   check.disabled=playingLoad||generationBusy||!!editorSolveJob;
   check.textContent=editorSolveJob?'Đang tìm đường giải…':'Check solvable';
   const stall=currentBotStall();
@@ -1968,20 +2006,20 @@ async function checkSolvable(automatic=false){
   if(matchesEditorSolve(queuedSolve)){
     clearTimeout(solveTimer);solveTimer=null;queuedSolve=null;
   }
-  const showResult=(state,message,details=message)=>{
+  const showResult=(state,message,details=message,popup=true)=>{
     solveFeedback={...entry,state,message,details};
     renderSolveControls();
-    if(state==='error')showSolveError(message);
+    if(state==='error'&&popup)showSolveError(message);
   };
   botStall=null;
   if(!check(level).ok){
     const message=level.items.length?'Kiểm tra chưa được · Đồ và hộp chưa khớp':'Kiểm tra chưa được · Màn chưa có đồ';
-    showResult('error',message);
+    showResult('error',message,message,!automatic);
     return;
   }
   const doc=playtestDocument();
-  const isCurrent=()=>!game&&(!automatic||autoCheckEnabled)&&matchesEditorSolve(entry);
-  editorSolveJob={automatic};
+  const isCurrent=()=>!game&&matchesEditorSolve(entry);
+  editorSolveJob=true;
   showResult('pending','Đang kiểm tra đường giải…',doc.rule==='strict'?'Đang kiểm tra · Đầy 5 slot chờ là thua…':
     'Đang kiểm tra · Đầy 5 slot chờ vẫn được lấy đồ vào hộp đang mở…');
   try{
@@ -1989,6 +2027,7 @@ async function checkSolvable(automatic=false){
     if(!isCurrent())return;
     const result=await analyzeSolvable(new Playtest(doc,masks),isCurrent);
     if(!result||!isCurrent())return;
+    recordBatchRoute(key,!!result.selected);
     if(result.selected){
       const {points,peak}=result.selected.proof;
       showResult('success',`Có đường giải · Khay cao nhất ${peak}/5`,
@@ -2000,7 +2039,7 @@ async function checkSolvable(automatic=false){
   finally{
     editorSolveJob=null;
     // Resume a check interrupted by Playtest or by viewing the original draft.
-    if(autoCheckEnabled&&!queuedSolve&&!isCurrent()&&solveFeedback?.context===context&&solveFeedback.key===key&&solveFeedback.state==='pending'){
+    if(!queuedSolve&&!isCurrent()&&solveFeedback?.context===context&&solveFeedback.key===key&&solveFeedback.state==='pending'){
       queuedSolve=entry;
     }
     renderSolveControls();
@@ -2017,6 +2056,7 @@ async function runBot(){
     if(!isCurrent())return;
     const result=await analyzeSolvable(target,isCurrent,{sampleAll:true});
     if(!result||!isCurrent())return;
+    recordBatchRoute(key,!!result.selected);
     if(result.selected){
       const {route,proof}=result.selected;
       const recovery=result.model.recovery(route.path);
@@ -2070,7 +2110,7 @@ function openReport(){
 }
 async function importPack(job,status=$('importStatus'),targets={}){
   if(busyImport||variantJob||variantPreview||game||playingLoad)return;busyImport=true;status.textContent='Đang chuyển level và kiểm tra asset…';
-  for(const k of ['allRoom','allHappy','allGdd','allGddRedraw','allTidy','allRoomNew','chooseFiles'])$(k).disabled=true;
+  for(const k of ['allRoom','allHappy','allGdd','allGddUpdated','allGddRedraw','allTidy','allRoomNew','chooseFiles'])$(k).disabled=true;
   try{
     const p=await job();
     if(!p.levels.length){
@@ -2083,7 +2123,7 @@ async function importPack(job,status=$('importStatus'),targets={}){
     if(p.rejected.length)openReport();
   }catch(e){status.textContent=e.message;}finally{
     busyImport=false;renderSolveControls();
-    for(const k of ['allGdd','allGddRedraw','allTidy','allRoomNew','chooseFiles'])$(k).disabled=false;
+    for(const k of ['allGdd','allGddUpdated','allGddRedraw','allTidy','allRoomNew','chooseFiles'])$(k).disabled=false;
     $('allRoom').disabled=!Offline.sources.roomsort.length;$('allHappy').disabled=!Offline.sources.happy.length;
   }
 }
@@ -2113,6 +2153,7 @@ async function readBundledPack(filename,variable,key){
     return pack;
 }
 const gddBundle=['gdd-137.js','TIDY_GDD_PACK_GZIP','roomsort-tidy57-gdd-137'];
+const gddUpdatedBundle=['gdd-updated-first-10.js','TIDY_GDD_UPDATED_GZIP','gdd-updated-first-10'];
 const tidyBundle=['tidy57-100.js','TIDY_TIDY57_PACK_GZIP','tidy57-original-100'];
 const roomNewBundle=['roomsort-new-160.js','TIDY_ROOMSORT_NEW_PACK_GZIP','roomsort-new-v24'];
 let gddPackRequest;
@@ -2120,6 +2161,12 @@ function readGddPack(){
   return gddPackRequest??=readBundledPack(...gddBundle).catch(error=>{gddPackRequest=null;throw error;});
 }
 const openGddPack=()=>importPack(async()=>clone(await readGddPack()));
+async function readGddUpdatedPack(){
+  const [original,updated]=await Promise.all([readGddPack(),readBundledPack(...gddUpdatedBundle)]);
+  if(original.levels.length!==137||updated.levels.length!==10||updated.rejected.length)
+    throw Error('Bộ GDD cập nhật cần đủ 10 màn đã chỉnh và 127 màn tiếp theo.');
+  return {key:gddUpdatedKey,levels:[...updated.levels,...original.levels.slice(10)],rejected:[]};
+}
 async function readGddRedrawPack(){
   const source=await readGddPack();
   const replacements=new Map(catalog.items.filter(row=>row.family==='gdd-redraw')
@@ -2148,11 +2195,132 @@ function legacyHitGeometry(doc){
   const legacy=redrawLegacy.get(doc.key);
   return legacy?.layout===TidyGame.layoutKey(doc.items)?legacy.geometry:null;
 }
+
+function showCoverageRows(review){
+  const {audit,original,current}=review,items=sorted(current.items);
+  const label=i=>{
+    const it=items[i],asset=assetLookup.get(it.asset);
+    return `${asset?.displayName??asset?.id??it.asset} (lớp ${it.layer})`;
+  };
+  const groups=relations=>[...relations].map(key=>{
+    const names=key.split(',').map(i=>label(Number(i)));
+    return names.length>1?`${names.join(' và ')} (cùng che)`:names[0];
+  }).join(' · ');
+  const state=({relations,blocked})=>relations.size?`Bị che bởi ${groups(relations)}`:
+    blocked?'Bị nhiều món cùng che':'Bấm được';
+  const line=(title,value,style='')=>{
+    const row=create('div',undefined,`coverage-line ${style}`);
+    row.append(create('strong',title),create('span',value));
+    return row;
+  };
+  $('coverageRows').replaceChildren(...audit.rows.map(({index,before,after,added,removed})=>{
+    const row=create('div',undefined,'report-row coverage-row');
+    const heading=create('div',undefined,'coverage-row-head');
+    heading.append(create('strong',label(index)),btn('Xem trên màn',()=>{
+      $('coverageDialog').close();
+      setSelection([items[index].uid]);focusSelection();
+    }));
+    row.append(heading,line('Ảnh cũ',state(before)),line('Ảnh mới',state(after)));
+    if(added.length)row.append(line('Che thêm',groups(added),'coverage-added'));
+    if(removed.length)row.append(line('Hết che',groups(removed),'coverage-removed'));
+    return row;
+  }));
+  const count=current.items.filter((it,i)=>it.asset!==original.items[i].asset).length;
+  const summary=audit.rows.length?`Có ${audit.rows.length} món bị che khác so với ảnh cũ.`:
+    audit.limited.length?'Các trường hợp đã kiểm tra đều giống ảnh cũ.':'Cách đồ che nhau giống ảnh cũ.';
+  $('coverageStatus').textContent=`${summary} Đã so ${count} món có ảnh thay thế.`+
+    (audit.limited.length?` Có ${audit.limited.length} món cần kiểm tra thêm khi từ ba món trở lên cùng che.`:'');
+  $('coverageRepair').hidden=!!review.reportOnly;
+  $('coverageRepair').disabled=!!review.reportOnly||!audit.rows.length&&!review.usesNewArt;
+  $('coverageRepair').textContent=audit.rows.length?'Thử chỉnh vị trí':'Xem bản dùng ảnh mới';
+}
+
+async function openCoverageAudit(){
+  if(!canEdit()||variantPreview||drag||generationBusy||!level.items.length)return;
+  const dialog=$('coverageDialog');
+  const context=level,key=solveKey(),original=clone(level),current=clone(level);
+  const review={context,key,original,current};
+  coverageReview=review;
+  $('coverageRows').replaceChildren();$('coverageRepair').disabled=true;$('coverageRepair').hidden=false;
+  $('coverageStatus').textContent='Đang so cách đồ che nhau…';
+  dialog.showModal();
+  const byOriginal=new Map(catalog.items.filter(row=>row.family==='gdd-redraw')
+    .flatMap(row=>row.replaces.map(path=>[path,row.path])));
+  const byRedraw=new Map([...byOriginal].map(([path,redraw])=>[redraw,path]));
+  const alreadyRedrawn=current.items.some(it=>byRedraw.has(it.asset));
+  if(!alreadyRedrawn)for(const it of current.items)it.asset=byOriginal.get(it.asset)??it.asset;
+  for(const [i,it] of original.items.entries())it.asset=byRedraw.get(current.items[i].asset)??it.asset;
+  if(!current.items.some((it,i)=>it.asset!==original.items[i].asset)){
+    $('coverageStatus').textContent='Màn này chưa có ảnh thay thế để so.';
+    return;
+  }
+  review.usesNewArt=!alreadyRedrawn;
+  try{
+    await new Promise(resolve=>requestAnimationFrame(resolve));
+    await Promise.all([...new Set([...original.items,...current.items].map(it=>it.asset))].map(getMask));
+    if(coverageReview!==review||!dialog.open||!matchesEditorSolve(review))return;
+    review.audit=TidyCoverage.compare(original,current,masks);
+    showCoverageRows(review);
+  }catch(error){if(coverageReview===review)$('coverageStatus').textContent=error.message;}
+}
+
+async function previewCoverageRepair(){
+  const review=coverageReview,dialog=$('coverageDialog');
+  if(!review?.audit||!canEdit()||!matchesEditorSolve(review)||variantPreview)return;
+  const {original,current,audit}=review;
+  const isCurrent=()=>coverageReview===review&&dialog.open&&matchesEditorSolve(review)&&!variantPreview;
+  $('coverageRepair').disabled=true;$('coverageStatus').textContent='Đang thử dịch nhẹ các món bị che khác…';
+  try{
+    await new Promise(resolve=>requestAnimationFrame(resolve));
+    const bg=catalog.backgrounds.find(row=>row.path===current.background.asset);
+    const template=templates[current.background.asset]??templates[bg?.replaces];
+    let referenceKey=current.key;
+    const redrawOrdinal=/^gdd-redraw-(\d+)/.exec(current.key);
+    if(redrawOrdinal)referenceKey=(await readGddPack()).levels[Number(redrawOrdinal[1])-1]?.key??referenceKey;
+    if(!isCurrent())return;
+    const canMove=TidyVariant.repairGuard(original,template,window.TIDY_SURFACE_RAILS?.[referenceKey]);
+    const result=await TidyCoverage.repair(original,current,masks,{canMove,stopped:()=>!isCurrent()});
+    if(!isCurrent())return;
+    const before=new Map(current.items.map(it=>[it.uid,it]));
+    const moved=result.items.filter(it=>it.x!==before.get(it.uid).x||it.y!==before.get(it.uid).y);
+    if(audit.rows.length&&!moved.length){
+      $('coverageStatus').textContent=`Chưa tìm được vị trí giúp các món bị che giống ảnh cũ. Có ${audit.rows.length} món cần xem lại.`;
+      return;
+    }
+    const updates=new Map(result.items.map(it=>[it.uid,it]));
+    const doc={...current,items:current.items.map(it=>updates.get(it.uid)),sourceGeometry:null,verifiedProof:null};
+    let playtest='Đồ và hộp chưa khớp để kiểm đường thắng.';
+    if(check(doc).ok){
+      $('coverageStatus').textContent='Đang kiểm đường thắng của bản xem trước…';
+      const board=new Playtest(doc,masks);
+      const route=Offline.proofRoute(review.context);
+      const proof=route&&TidyGenerator.verifyRoute(doc,masks,doc.boxes,route,board.cache);
+      const selected=proof?{route:{path:route},proof}:(await analyzeSolvable(board,isCurrent))?.selected;
+      if(!isCurrent())return;
+      playtest=selected?`Đã kiểm đường thắng · Khay cao nhất ${selected.proof.peak}/5.`:'Chưa tìm thấy đường thắng.';
+      if(selected)Offline.attachProof(doc,selected.route.path);
+    }
+    const remaining=result.audit.rows.length;
+    const summary=remaining?`Còn ${remaining}/${audit.rows.length} món bị che khác ảnh cũ.`:
+      result.audit.limited.length?'Các trường hợp đã kiểm tra đều giống ảnh cũ.':'Cách đồ che nhau giống ảnh cũ.';
+    const description=`Đã dịch ${moved.length} món. ${summary} `+
+      (result.audit.limited.length?`${result.audit.limited.length} món cần kiểm tra thêm khi nhiều món cùng che. `:'')+playtest;
+    const reference={...review.context,items:original.items,sourceGeometry:null};
+    dialog.close();
+    const coverage={original,current:doc,audit:result.audit,reportOnly:true};
+    beginVariantPreview(reference,{doc,description,coverage},{generated:true});
+    if(moved.length){setSelection(moved.map(it=>it.uid));focusSelection();}
+    say(description);
+  }catch(error){if(isCurrent())$('coverageStatus').textContent=error.message;}
+  finally{if(isCurrent())$('coverageRepair').disabled=false;}
+}
+
 const assetLevelPacks=new Map();
 function readAssetLevelPack(key){
   if(!assetLevelPacks.has(key)){
     const request=Promise.resolve().then(()=>{
       if(key==='gdd')return readGddPack();
+      if(key==='gdd-updated')return readGddUpdatedPack();
       if(key==='gdd-redraw')return readGddRedrawPack();
       if(key==='tidy')return readBundledPack(...tidyBundle);
       if(key==='roomsort-new')return readBundledPack(...roomNewBundle);
@@ -2204,11 +2372,11 @@ function importFiles(files,mode=$('source').value,status=$('importStatus'),handl
   return importPack(()=>Offline.importFiles(selectedFiles,mode,remember),status,targets);
 }
 
-async function pickLevelFiles(input,mode,status){
+async function pickLevelFiles(input,mode,status,multiple=false){
   if(!canEdit()||busyImport||variantPreview)return;
   if(!window.showOpenFilePicker){input.click();return;}
   try{
-    const handles=await window.showOpenFilePicker({multiple:true,types:[
+    const handles=await window.showOpenFilePicker({multiple,types:[
       jsonFileType,{description:'Level nén',accept:{'application/gzip':['.gz'],'application/zip':['.zip']}},
     ]});
     const files=await Promise.all(handles.map(handle=>handle.getFile()));
@@ -2262,6 +2430,14 @@ function bindSidebarResize(id,property,direction,min,max){
   };
 }
 function bind(){
+  const chooseArt=source=>{
+    previewArtChoice=source;
+    render();drawPalette();
+  };
+  $('artSource').onchange=()=>chooseArt($('artSource').value);
+  $('reloadArt').onclick=()=>{
+    artRevision=Date.now();images.clear();render();drawPalette();say('Đã nạp lại ảnh từ bộ art đang chọn.');
+  };
   bindSidebarResize('resizeCatalog','--catalog-width',1,170,540);
   bindSidebarResize('resizeInspector','--inspector-resized',-1,220,640);
   bindLayerDrag();
@@ -2286,7 +2462,6 @@ function bind(){
     if(name)patch(()=>{level.name=name;if(!variantPreview)level.key=slug(name);});
     $('title').value=level.name;
   };
-  $('undo').onclick=()=>rewind(true);$('redo').onclick=()=>rewind(false);
   $('center').onclick=()=>{
     if(!level)return;
     const w=canvas.clientWidth,h=canvas.clientHeight,b=level.background;
@@ -2295,10 +2470,6 @@ function bind(){
     schedule();
   };
   $('editHelp').onclick=()=>$('editorHelp').showModal();
-  $('marqueeSelect').onclick=()=>{
-    if(!canEdit()||templateDrawing||drag)return;
-    setMarquee(!marqueeMode);schedule();
-  };
   $('hitArea').onclick=()=>{
     showHitArea=!showHitArea;hitProbe=null;
     $('hitArea').setAttribute('aria-pressed',String(showHitArea));
@@ -2410,13 +2581,15 @@ function bind(){
   };
   $('runBot').onclick=runBot;$('stepBot').onclick=stepBot;
   $('checkSolvable').onclick=()=>checkSolvable();
-  $('autoCheckSolvable').onclick=()=>{
-    autoCheckEnabled=!autoCheckEnabled;
-    if(!autoCheckEnabled){
-      if(queuedSolve||editorSolveJob?.automatic)solveFeedback=null;
-      clearTimeout(solveTimer);solveTimer=null;queuedSolve=null;
-    }
-    renderSolveControls();
+  $('coverageAudit').onclick=openCoverageAudit;
+  $('coverageRepair').onclick=previewCoverageRepair;
+  $('coverageDialog').addEventListener('close',()=>{if(!$('coverageDialog').open)coverageReview=null;});
+  $('coverageRemaining').onclick=()=>{
+    const review=variantPreview?.result.coverage;
+    if(!review||variantPreview.showOriginal||game)return;
+    coverageReview=null;
+    showCoverageRows(review);
+    $('coverageDialog').showModal();
   };
   $('resumeStalled').onclick=resumeStalled;
   $('library').onclick=()=>{
@@ -2438,11 +2611,20 @@ function bind(){
   };
   $('allRoom').onclick=()=>source('roomsort');$('allHappy').onclick=()=>source('happy');
   $('allGdd').onclick=openGddPack;
+  $('allGddUpdated').onclick=()=>importPack(async()=>clone(await readAssetLevelPack('gdd-updated')));
   $('allGddRedraw').onclick=()=>importPack(async()=>clone(await readAssetLevelPack('gdd-redraw')));
   $('allTidy').onclick=()=>importPack(async()=>clone(await readAssetLevelPack('tidy')));
   $('allRoomNew').onclick=()=>importPack(async()=>clone(await readAssetLevelPack('roomsort-new')));
-  $('chooseFiles').onclick=()=>pickLevelFiles($('files'),$('source').value,$('importStatus'));
-  for(const k of ['files','folder'])$(k).onchange=()=>{importFiles($(k).files);$(k).value='';};
+  $('chooseFiles').onclick=()=>pickLevelFiles($('files'),$('source').value,$('importStatus'),true);
+  $('files').onchange=()=>{importFiles($('files').files);$('files').value='';};
+  $('openLevelFolder').onclick=()=>{if(canEdit()&&!busyImport&&!variantPreview)$('folder').click();};
+  $('folder').onchange=()=>{
+    const files=[...$('folder').files];$('folder').value='';
+    if(!files.length||!canEdit()||busyImport||variantPreview)return;
+    const fromLibrary=$('loadDialog').open;
+    return importPack(()=>Offline.importFolder(files,fromLibrary?$('source').value:'auto'),
+      fromLibrary?$('importStatus'):$('notice'));
+  };
   $('drop').ondragover=e=>{e.preventDefault();$('drop').classList.add('over')};$('drop').ondragleave=()=>$('drop').classList.remove('over');
   $('drop').ondrop=e=>{e.preventDefault();$('drop').classList.remove('over');importFiles(e.dataTransfer.files)};
   $('batchLevel').onchange=()=>{syncBatch();const p=+$('batchLevel').value;openLevel(clone(batch.levels[p]),p);drawPalette();say(`Đang sửa màn ${p+1}/${batch.levels.length}.`);};
@@ -2475,7 +2657,13 @@ function bind(){
     if(e.key==='Escape'&&drag){endDrag(null,true);e.preventDefault();return;}
     if(e.key==='Escape'&&templateDrawing){templateDrawing=null;refreshTemplate();return;}
     if(e.key==='Escape'&&pending){cancelPlacement();say('Đã dừng đặt đồ. Bấm một món trên nền để di chuyển.');return;}
-    if(e.target.matches('input,select,textarea,[contenteditable]'))return;
+    if(e.target.closest('input:not([type="checkbox"]):not([type="radio"]),textarea,[contenteditable]'))return;
+    if(!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey&&(e.key==='9'||e.key==='0')){
+      if(!e.repeat&&!drag&&!paletteGesture?.moved)chooseArt(e.key==='9'?'original':'new');
+      e.preventDefault();
+      return;
+    }
+    if(e.target.closest('select'))return;
     if(e.code==='Space'&&!e.ctrlKey&&!e.altKey&&!e.metaKey){
       holdCamera(true);
       if(canvas.matches(':hover')||!e.target.closest('button,a,summary,label'))e.preventDefault();

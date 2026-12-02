@@ -2,9 +2,11 @@
 
 Sau khi clone hoặc sao chép thư mục, mở **index.html** bằng Chrome hoặc Edge. Các bộ level, ảnh và thư viện chạy offline nằm trong thư mục tool. Khi đưa lên Git, giữ nguyên các file JS, HTML, CSS và các thư mục `Art`, `data`, `vendor`.
 
-Chọn **Nhập level → Mở 137 màn GDD** để mở bộ RoomSort × Tidy Room 57 đã chốt. Dùng danh sách trên bàn chơi để chọn màn, sau đó mở **Playtest** hoặc tab **JSON**.
+Chọn **Nhập level → GDD gốc · 137 màn** hoặc **GDD cập nhật · 137 màn**. Bộ cập nhật dùng dữ liệu mới cho 10 màn đầu. Dùng danh sách trên bàn chơi để chọn màn, sau đó mở **Playtest** hoặc tab **JSON**.
 
-Mở **Nhập level → RoomSort New · 160 màn** để xem tuyến level của bản RoomSort 1.0.24. Mục **Asset theo level** cũng có bộ này để chọn đồ theo màn. Ảnh của bản mới nằm trong `Art/RoomSortOffline/New`. Playtest dùng luật và vùng chạm của tool.
+Đổi **Art gốc / Art mới** trong cột Catalog hoặc nhấn **9 / 0** để đối chiếu cùng một level. Hai bộ ảnh dùng `Art/Original/RoomSortOffline/{Items,Rooms}` và `Art/New/RoomSortOffline/{Items,Rooms}`. Sau khi thay ảnh cùng tên trong một bộ, bấm **Nạp lại ảnh**. JSON Unity tiếp tục dùng đường dẫn `Art/RoomSortOffline/…` của gói xuất Unity.
+
+Mở **Nhập level → RoomSort New · 160 màn** để xem tuyến level của bản RoomSort 1.0.24. Mục **Asset theo level** cũng có bộ này để chọn đồ theo màn. Ảnh của bản tham chiếu nằm trong `Art/Original/RoomSortOffline/New`. Playtest dùng luật và vùng chạm của tool.
 
 Trong **Nhập level → Level tham chiếu**, chọn **Happy Tidy Room (Lumos)**, **Tidy Room Circle** hoặc **Amochioom (Room Sort)**. Tool hiển thị toàn nền. Camera trong game có cách zoom và căn khung riêng.
 
@@ -26,8 +28,8 @@ Tab **JSON** ở cột bên phải mặc định hiện dữ liệu chỉnh leve
 - **Tidy Room 57.** Chọn **Nhập level → Tidy Room Circle** để mở 100 màn gốc với nền, sprite, thứ tự hộp và bố cục đi kèm. Nhãn độ khó và thời gian gốc hiển thị ở cột chi tiết. Playtest HTML hiện dùng luật hộp và khay của tool.
 - **Sinh mới theo nền.** Chọn **Sinh mới theo mặt đặt của nền**, nhập số món và số lớp. Tool lấy chân sprite từ hình dáng thật của ảnh và đặt dọc các đoạn ngắn nối những điểm tựa gần nhau trên màn mẫu. Nếu đã vẽ vùng, toàn bộ vật phẩm phải nằm lọt trong một vùng và mép ước lượng sẽ tắt. Với nền chưa vẽ vùng, tùy chọn **Thêm đồ vắt ở mép ước lượng** dùng các đoạn mép ngắn tìm gần điểm vắt đã quan sát. Thuật toán xem độ tương phản và góc đường mép trên ảnh, nên độ chính xác tùy nền. Có thể dùng `python build_surface_rails.py` để tính lại dữ liệu đoạn mép khi thay pack hoặc ảnh nền.
 - **Sinh từ vùng đã vẽ.** Kéo khung **+ Vùng đặt**, vẽ góc với **+ Đa giác**, hoặc chọn một sprite rồi kéo dọc **+ Mép vắt**. Tool lưu các dấu theo ảnh nền. Cả hai cách sinh đều có thể ưu tiên hộp 3–4 món theo phân bố quan sát ở Neatopia và kiểm tra bằng cách chơi lại một đường thắng. Bấm **Sinh bản xem trước** để so với bản gốc hoặc Playtest trước khi áp dụng.
-- **Nhập level.** Có sẵn 137 màn GDD, 65 màn Happy Tidy Room, 100 màn Tidy Room Circle và 139 màn Amochioom. Nhập riêng hoặc hàng loạt từ `.json`, `.json.gz` hoặc `.zip`. Màn thiếu ảnh được ghi trong báo cáo nhập. Catalog gốc có 106 ID thiếu ảnh trong bộ dữ liệu đã trích. Các ID đó không xuất hiện trong bảng chọn đồ.
+- **Nhập level.** Dùng **Mở JSON / Unity** để chọn một file hoặc **Mở thư mục level** để nhập cả thư mục. Thư mục mở theo thứ tự số trong tên file và bỏ qua các file danh mục như `index.json`. Trong **Nhập level** cũng có các bộ tham chiếu và hỗ trợ `.json`, `.json.gz`, `.zip`. Màn thiếu ảnh được ghi trong báo cáo nhập.
 - **Lưu.** Dùng **Lưu JSON** cho một màn hoặc **Lưu cả bộ** sau khi nhập nhiều màn. Trình duyệt lưu bản nháp cho địa chỉ file này. Các file `.tidy.json` và pack đã lưu từ bản localhost có thể nhập lại.
-- **Xuất sang Unity.** Chọn **Xuất Unity → Tải JSON Unity**, sau đó vào menu **Tidy Room → Import HTML5 Level JSON** của project và mở file đã tải. Unity chép ảnh RoomSort mà màn cần và thêm màn vào cuối **Levels**. Dừng và chạy lại Play nếu scene đang chơi. Nếu Unity hỏi thư mục ảnh, chọn thư mục chứa `index.html`.
+- **Xuất sang Unity.** Chọn **Xuất Unity → Tải JSON Unity**, sau đó vào menu **Tidy Room → Import HTML5 Level JSON** của project và mở file đã tải. Nếu Unity hỏi thư mục ảnh, chọn thư mục gói Unity có chứa `Art/RoomSortOffline`.
 
 Catalog được chuẩn bị từ dữ liệu RoomSort đã trích, với sprite, nhóm đồ và nền gốc. `build_offline.py` chỉ dùng để đóng gói lại catalog khi có dữ liệu nguồn mới.

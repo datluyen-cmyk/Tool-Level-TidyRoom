@@ -5,6 +5,8 @@ const Offline = (() => {
   const schema = 'tidy-level-tool/1';
   const compactSchema = 'tidy-level/2';
   const limit = 96 * 1024 * 1024;
+  const folderLimit = 256 * 1024 * 1024;
+  const levelFile = /\.(json(?:\.gz)?|zip)$/i;
   const prefix = 'Art/RoomSortOffline/';
   const items = new Map(catalog.items.map(row => [row.path, row]));
   const rooms = new Map(catalog.backgrounds.map(row => [row.path, row]));
@@ -14,6 +16,7 @@ const Offline = (() => {
   const keyFor = value => String(value).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '').slice(0, 70) || 'level';
   const gddTidyArt = new Map(Object.entries(window.TIDY_GDD_TIDY_ART ?? {}));
   const exportPaths = new Map(gddTidyArt);
+  const previewArt = new Set(window.TIDY_PREVIEW_ART ?? []);
   const gddRoomPaths = new Map((window.TIDY_GDD_BACKGROUNDS ?? []).map((path,i)=>[path,`${prefix}Rooms/bg_tidy_${i+1}.jpg`]));
   const namedItems = new Map(), namedRooms = new Map();
   const bundledItems = new Map();
@@ -48,9 +51,24 @@ const Offline = (() => {
     return {w: row.w, h: row.h, maskW: row.maskW, maskH: row.maskH, alpha};
   }
 
-  function artURL(path) {
-    const local = exportPaths.get(path) ?? items.get(path)?.url ?? rooms.get(path)?.url ?? path;
-    return './' + local.split('/').map(encodeURIComponent).join('/');
+  function previewPath(path) {
+    const item = items.get(path), room = rooms.get(path);
+    return item ? unityItemPath(item) : room ? unityRoomPath(room) : null;
+  }
+
+  function artURL(path, mode) {
+    let folder = 'Original';
+    let local = exportPaths.get(path) ?? items.get(path)?.url ?? rooms.get(path)?.url ?? path;
+    if (mode) {
+      const canonical = previewPath(path);
+      if (previewArt.has(canonical)) {
+        local = canonical;
+        if (mode === 'new') folder = 'New';
+      }
+    }
+    const parts = local.split('/');
+    if (parts[0] === 'Art') parts.splice(1, 0, folder);
+    return './' + parts.map(encodeURIComponent).join('/');
   }
 
   function unityItemPath(row) {
@@ -378,7 +396,9 @@ const Offline = (() => {
     return result;
   }
 
-  async function readGzip(bytes, budget) {
+  const sizeError = maxBytes => `Dữ liệu nhập vượt ${maxBytes / 1024 / 1024} MB mỗi lượt`;
+
+  async function readGzip(bytes, budget, maxBytes) {
     const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
     const result = [];
     let length = 0;
@@ -387,21 +407,21 @@ const Offline = (() => {
         const {done,value} = await reader.read();
         if (done) break;
         length += value.byteLength;
-        if (length > budget) throw Error('Dữ liệu giải nén vượt 96 MB');
+        if (length > budget) throw Error(sizeError(maxBytes));
         result.push(value);
       }
       return new Uint8Array(await new Blob(result).arrayBuffer());
     } finally { await reader.cancel().catch(()=>{}); }
   }
 
-  function readZipMember(member, budget) {
+  function readZipMember(member, budget, maxBytes) {
     return new Promise((resolve,reject) => {
       const chunks = [];
       let size = 0;
       const stream = member.internalStream('uint8array');
       stream.on('data',chunk => {
         size += chunk.byteLength;
-        if (size > budget) { stream.pause(); reject(Error('Dữ liệu ZIP vượt 96 MB')); }
+        if (size > budget) { stream.pause(); reject(Error(sizeError(maxBytes))); }
         else chunks.push(chunk);
       }).on('error',reject).on('end',async () => {
         try { resolve(new Uint8Array(await new Blob(chunks).arrayBuffer())); }
@@ -410,12 +430,12 @@ const Offline = (() => {
     });
   }
 
-  async function importFiles(files, mode, onSingleFormat) {
-    let budget = limit;
+  async function importFiles(files, mode, onSingleFormat, maxBytes = limit) {
+    let budget = maxBytes;
     const docs = [], rejected = [];
     async function parse(name, bytes) {
-      if (/\.gz$/i.test(name) || (bytes[0] === 0x1f && bytes[1] === 0x8b)) bytes = await readGzip(bytes,budget);
-      if (bytes.byteLength > budget) throw Error('Dữ liệu nhập vượt 96 MB');
+      if (/\.gz$/i.test(name) || (bytes[0] === 0x1f && bytes[1] === 0x8b)) bytes = await readGzip(bytes,budget,maxBytes);
+      if (bytes.byteLength > budget) throw Error(sizeError(maxBytes));
       budget -= bytes.byteLength;
       docs.push([name,JSON.parse(new TextDecoder().decode(bytes))]);
     }
@@ -428,7 +448,7 @@ const Offline = (() => {
         const members = Object.values(zip.files).filter(m => !m.dir && /\.json(?:\.gz)?$/i.test(m.name));
         if (members.length > 2000 || !members.length) throw Error('ZIP phải có từ 1 đến 2000 file JSON hoặc JSON.GZ');
         for (const member of members) {
-          try { await parse(member.name,await readZipMember(member,budget)); }
+          try { await parse(member.name,await readZipMember(member,budget,maxBytes)); }
           catch (error) { rejected.push({file:member.name,error:error.message}); }
         }
       } catch (error) { rejected.push({file:name,error:error.message}); }
@@ -442,6 +462,18 @@ const Offline = (() => {
                raw.content.every(it=>it.art && Number.isInteger(it.uid))) onSingleFormat('unity');
     }
     return pack;
+  }
+
+  async function importFolder(files, mode) {
+    const relative = file => file.webkitRelativePath || file.name;
+    const selected = files.filter(file => levelFile.test(file.name) &&
+      !/^(index|assets-used|asset index)\.json$/i.test(file.name));
+    if (!selected.length) throw Error('Không tìm thấy file level trong thư mục.');
+    if (selected.length > 2000) throw Error('Mỗi lượt tối đa 2000 file level.');
+    if (selected.reduce((bytes,file) => bytes + file.size,0) > folderLimit) throw Error(sizeError(folderLimit));
+    const order = new Intl.Collator('en',{numeric:true,sensitivity:'base'});
+    selected.sort((a,b)=>order.compare(relative(a),relative(b)));
+    return importFiles(selected,mode,undefined,folderLimit);
   }
 
   function unity(level) {
@@ -477,5 +509,5 @@ const Offline = (() => {
       `"${field}": [${values.replace(/\s+/g,'')}]`);
   }
 
-  return {catalog,sources,artURL,shape,validate,library,importFiles,unity,compact,compactPack,formatJson,proofRoute,attachProof};
+  return {catalog,sources,artURL,shape,validate,library,importFiles,importFolder,unity,compact,compactPack,formatJson,proofRoute,attachProof};
 })();

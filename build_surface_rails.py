@@ -76,7 +76,7 @@ def main():
         if not poses:
             continue
         bg = backgrounds[level.get('bgSet', 'roomsort'), level['bg']]
-        file = ROOT / bg.get('url', bg['path'])
+        file = ROOT / 'Art' / 'Original' / Path(bg.get('url', bg['path'])).relative_to('Art')
         if not file.is_file():
             continue
         with Image.open(file) as source:

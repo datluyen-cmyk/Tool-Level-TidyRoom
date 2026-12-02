@@ -1020,5 +1020,11 @@ const TidyVariant = (() => {
       return {reason:'Hàng đợi hộp chưa đủ đa dạng để xáo trộn ở mức này.'};
     return {reason:'Chưa có phương án mới đạt mức thay đổi đã chọn.'};
   }
-  return {make,signature};
+  function repairGuard(source,template={zones:[],edges:[]},rails=[]){
+    const {zones,anchors,protectedLayers}=placementRules(source,template,rails);
+    return (item,next)=>!protectedLayers.has(item.uid)&&
+      zones.every(zone=>inZone(next,zone)===anchors.get(item.uid).includes(zone));
+  }
+
+  return {make,signature,repairGuard};
 })();
