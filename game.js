@@ -17,7 +17,7 @@ function geometry(item, mask){
 
 function coverGeometry(item,mask,rule){
   const g=geometry(item,mask);
-  if(rule==='unity')g.unityMask=UnityCoverage.forSprite(mask?.unityPath,mask);
+  if(rule==='unity')g.unityMask=mask?.unityPixels??UnityCoverage.forSprite(mask?.unityPath,mask);
   return g;
 }
 
@@ -173,10 +173,6 @@ function stackLayers(items,masks){
   };
   const samples=[];
   const samplesOverlap=(from,other)=>{
-    if(coverageRule==='unity'){
-      const points=samples[from]??(samples[from]=UnityCoverage.worldSamples(shapes[from]));
-      return UnityCoverage.covers(points,other);
-    }
     const points=samples[from]??(samples[from]=opaquePoints(shapes[from]));
     let remaining=Math.max(1,Math.ceil(coverThreshold*points.length));
     for(const [x,y] of points)if(hit(other,x,y)&&--remaining===0)return true;
@@ -188,7 +184,10 @@ function stackLayers(items,masks){
     const upperLayer=layers.get(upper.item.uid);
     for(let bottom=0;bottom<top;bottom++){
       const lower=shapes[bottom];
-      if(!boundsOverlap(lower,upper)||!(samplesOverlap(bottom,upper)||samplesOverlap(top,lower)))continue;
+      if(!boundsOverlap(lower,upper))continue;
+      const overlaps=coverageRule==='unity'?UnityCoverage.covers(lower,upper):
+        samplesOverlap(bottom,upper)||samplesOverlap(top,lower);
+      if(!overlaps)continue;
       const a=root(top),b=root(bottom);
       if(a!==b)parent[a]=b;
       const lowerLayer=layers.get(lower.item.uid);
@@ -255,11 +254,11 @@ class Playtest{
   coverData(uid){
     if(this.cache.has(uid))return this.cache.get(uid);
     if(this.coverageRule==='unity'){
-      const lower=this.geom[uid],points=UnityCoverage.worldSamples(lower),covers=[];
+      const lower=this.geom[uid],covers=[];
       for(let j=uid+1;j<this.geom.length;j++){
         const upper=this.geom[j];
         // The solver uses a full one-bit mask for each independently blocking pair.
-        if(boundsOverlap(lower,upper)&&UnityCoverage.covers(points,upper))covers.push({j,bits:[1],ratio:1});
+        if(boundsOverlap(lower,upper)&&UnityCoverage.covers(lower,upper))covers.push({j,bits:[1],ratio:1});
       }
       const data={all:1,covers};
       this.cache.set(uid,data);return data;
@@ -369,5 +368,5 @@ class Playtest{
   }
 }
 return {sorted, ROUND, fitsBackground, itemBounds, stackLayers, itemAt, check, Playtest, layoutKey, sourceGeometry, reorderSourceGeometry,
-  geometry, boundsOverlap, opaquePoints, artCover, coverThreshold, bitCount, getCoverageRule, setCoverageRule};
+  geometry, coverGeometry, boundsOverlap, opaquePoints, artCover, coverThreshold, bitCount, getCoverageRule, setCoverageRule};
 })();

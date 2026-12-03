@@ -5,7 +5,7 @@
 <main class="shell">
  <aside class="sidebar assets">
   <div class="section-heading"><h2>Catalog RoomSort</h2><small id="assetTotal">Đang nạp catalog…</small></div>
-  <div class="art-controls"><select id="artSource" aria-label="Bộ art hiển thị"><option value="original">Art gốc (9)</option><option value="new">Art mới (0)</option></select><button id="reloadArt" type="button" title="Đọc lại ảnh vừa thay trong thư mục art">Nạp lại ảnh</button></div>
+  <div class="art-controls"><select id="artSource" aria-label="Bộ art hiển thị và tính che"><option value="original">Art gốc (9)</option><option value="new">Art mới (0)</option></select><button id="reloadArt" type="button" title="Nạp lại ảnh và dữ liệu viền từ bộ art đang chọn">Nạp lại ảnh</button></div>
   <div class="tabs asset-tabs"><button class="active" id="itemsTab" aria-pressed="true">Đồ vật</button><button id="bgTab" aria-pressed="false">Ảnh nền</button><button id="unusedTab" aria-pressed="false" title="Ảnh vật phẩm không xuất hiện trong bộ GDD 137 level">Chưa dùng</button><button id="levelAssetsTab" aria-pressed="false">Asset theo level</button></div>
   <div class="filters">
    <div id="assetLevelFilters" class="asset-level-filters" hidden>
@@ -20,16 +20,19 @@
  </aside>
  <section class="work">
   <div class="worktop"><div class="work-title"><div class="overline" id="editorMode">02 / XẾP LEVEL</div><input id="title" value="Màn mới" aria-label="Tên màn" maxlength="120"></div><div class="work-actions"><div class="edit-actions"><button id="checkSolvable" type="button" title="Tìm đường giải theo luật khay chờ đang chọn">Check solvable</button><button id="resumeStalled" type="button" class="warning" hidden>Chơi tiếp từ chỗ bot kẹt</button><button id="center" title="Căn nền vừa chiều cao canvas">Fit</button><button id="portrait" aria-pressed="false" title="Hiện khung màn hình dọc 9:16">9:16</button><button id="grid" class="active" aria-pressed="true">Lưới</button><button id="hitArea" aria-pressed="false" title="Hiện vùng chạm và khung ảnh của món được chọn hoặc đang trỏ">Viền chạm</button><button id="legacyHit" aria-pressed="false" title="Chơi thử với collider GDD gốc, ảnh hiển thị vẫn là ảnh vẽ lại" hidden>Collider gốc</button><button id="toggleBoxes" class="active" aria-pressed="true">Hiện hộp</button><button id="placeCenter" class="primary" hidden>+ Đặt ở tâm</button></div><button id="play" class="primary">▶ Playtest</button><div class="file-actions"><button id="new">Màn mới</button><button id="library">Nhập level</button><button id="openLevelFile" title="Mở file JSON của tool hoặc Unity">Mở JSON / Unity</button><button id="openLevelFolder" type="button" title="Nhập các file JSON của tool hoặc Unity trong thư mục">Mở thư mục level</button><button id="download">Xuất JSON…</button><button id="unity">Xuất Unity…</button></div></div></div>
-  <div class="batchbar" id="batchbar" hidden><select id="batchLevel" aria-label="Chọn màn trong bộ"></select><button id="savePack">Lưu cả bộ</button><button id="showReport">Báo cáo nhập</button></div>
+  <div class="batchbar" id="batchbar" hidden><select id="batchLevel" aria-label="Chọn màn trong bộ"></select><small id="batchSolveStatus" hidden></small><button id="savePack">Lưu cả bộ</button><button id="exportUnityPack" type="button" class="primary">Xuất bộ Unity…</button><button id="showReport">Báo cáo nhập</button></div>
   <div id="variantPreviewBar" class="variant-preview" hidden>
    <div><strong id="variantPreviewTitle"></strong><div id="variantPreviewMetrics"></div></div>
-   <div class="inline flex-wrap"><button id="variantEdit" aria-pressed="false">Edit mode</button><button id="variantCompare" aria-pressed="false">Xem màn gốc</button><button id="coverageRemaining" hidden>Xem phần cần kiểm tra</button><button id="variantDiscard" class="warning">Xóa bản này</button><button id="variantSave" class="primary">Lưu bản này</button></div>
+   <div class="inline flex-wrap"><button id="variantEdit" aria-pressed="false">Edit mode</button><button id="variantCompare" aria-pressed="false">Xem màn gốc</button><div id="coverageBoardModes" class="inline flex-wrap" role="group" aria-label="Bản xem trên màn chơi" hidden><button type="button" data-board-mode="original" aria-pressed="false">Màn gốc</button><button type="button" data-board-mode="new-art" aria-pressed="false">Art mới</button><button type="button" data-board-mode="draft" aria-pressed="true">Nháp sau chỉnh</button></div><button id="coverageRemaining" hidden>So che và đường giải</button><button id="variantDiscard" class="warning">Xóa bản này</button><button id="variantSave" class="primary">Áp dụng vào màn</button><button id="variantApplySlot" class="primary" hidden>Áp dụng vào màn</button></div>
   </div>
   <div class="playbar" id="playbar" hidden><div class="test-controls" id="playControls"><button id="runBot">Chạy bot</button><button id="stepBot" hidden title="Ctrl+Z để hoàn tác một bước bot">Bước bot</button><button id="autoStepBot" type="button" aria-pressed="false">Tự chạy bot</button><button id="restart">Chơi lại</button><button id="editPlay">Chỉnh sửa</button><button id="exitPlay">Về xếp đồ</button></div><div class="test-controls" id="playEditControls" hidden><button id="retestLevel" class="primary">Tiếp tục Playtest</button><button id="exitPlayEdit">Về xếp đồ</button></div><div class="test-controls"><button id="hintToggle" class="active" aria-pressed="true">Hint: Bật</button></div></div>
   <div id="viewport" class="viewport">
    <canvas id="board" tabindex="0" aria-label="Khu vực xếp và chơi thử level"></canvas>
    <div class="board-hud"><div id="testBoxes" aria-label="Hộp đang mở" hidden></div><p id="boxMatch" role="status" hidden></p><div id="testTray" aria-label="Khay chờ" hidden></div></div>
    <div id="solvePopup" class="solve-popup" role="alert" hidden></div>
+   <div id="coverageFocusBar" class="coverage-focus-bar" hidden>
+    <span id="coverageFocusName"></span><button id="coverageReopen" type="button">Xem so sánh</button><button id="coverageClear" type="button">Bỏ highlight</button>
+   </div>
    <div class="coordinate" id="coord">X 0 · Y 0</div><div id="modeTip" class="mode-tip" hidden></div><div id="finish" class="finish" hidden></div>
   </div>
   <footer class="workfoot"><span id="notice" role="status">Đang mở tool…</span><span id="solveStatus" role="status" hidden></span><span id="boxBalance" aria-live="polite" hidden></span><span id="zoomText">100%</span><button id="editHelp" title="Phím tắt và thao tác canvas">Phím tắt</button></footer>
@@ -39,7 +42,7 @@
   <div class="section-heading"><span>03 / CẤU HÌNH</span><h2 id="inspectHeading">Level</h2><small id="summary">0 món · 0 hộp</small><small id="referenceInfo" hidden></small></div>
   <div class="tabs"><button id="layerTab" class="active" aria-controls="layerPanel" aria-pressed="true">Lớp đồ</button><button id="boxTab" aria-controls="boxPanel" aria-pressed="false">Hộp & luật</button><button id="generateTab" aria-controls="generatePanel" aria-pressed="false">Sinh level</button><button id="jsonTab" aria-controls="jsonPanel" aria-pressed="false">JSON</button></div>
   <div id="layerPanel" class="panel">
-   <button id="coverageAudit" class="wide" type="button">Kiểm tra đồ bị che sau khi thay ảnh</button>
+   <button id="coverageAudit" class="wide primary" type="button">Kiểm tra đồ bị che sau khi thay ảnh</button>
    <div class="empty" id="selectionEmpty">Quét theo tâm món. Alt+bấm để chọn đồ ở lớp dưới.</div>
    <fieldset id="itemFields" hidden><legend id="itemTitle"></legend>
     <div class="fields"><label>X<input id="x" type="number" step="1"></label><label>Y<input id="y" type="number" step="1"></label><label>Góc °<input id="angle" type="number" step="1"></label><label>Scale X<input id="scaleX" type="number" step="0.05"></label><label>Scale Y<input id="scaleY" type="number" step="0.05"></label><label>Nhóm nhận<select id="itemGroup"></select></label></div>
@@ -122,13 +125,64 @@
  <p id="importStatus" role="status"></p></div>
 </dialog>
 <dialog id="reportDialog"><div class="dialog-head"><div><div class="overline">KẾT QUẢ</div><h2>Báo cáo chuyển level</h2></div><button data-close="reportDialog" aria-label="Đóng">✕</button></div><div class="dialog-content"><p id="reportSummary"></p><div id="reportRows"></div><button id="downloadReport">Tải báo cáo JSON</button></div></dialog>
+<dialog id="unityPackDialog" aria-labelledby="unityPackTitle">
+ <div class="dialog-head"><h2 id="unityPackTitle">Xuất bộ Unity</h2><button id="closeUnityPack" data-close="unityPackDialog" aria-label="Đóng">✕</button></div>
+ <div class="dialog-content">
+  <label class="stack">Level cần xuất
+   <select id="unityPackSelection"><option value="all">Tất cả level trong bộ</option><option value="current">Level đang mở</option><option value="range">Chọn theo số level</option></select>
+  </label>
+  <label class="stack" id="unityPackRangeField" hidden>Số level trong danh sách
+   <input id="unityPackRange" type="text" placeholder="1-10, 15, 20-23" autocomplete="off">
+  </label>
+  <label class="inline"><input id="unityPackWithArt" type="checkbox" checked> Kèm art mới</label>
+  <div id="unityPackArtFiles" class="import-section">
+   <div class="inline flex-wrap"><button id="unityPackPickArt" type="button">Chọn thư mục Art/New…</button><small id="unityPackArtStatus"></small></div>
+   <input id="unityPackArtInput" type="file" webkitdirectory multiple hidden>
+  </div>
+  <div id="unityPackDestination" class="import-section">
+   <div class="inline flex-wrap"><button id="unityPackPickDestination" type="button">Chọn thư mục xuất…</button><small id="unityPackDestinationName">Chưa chọn nơi lưu</small></div>
+  </div>
+  <p id="unityPackHelp" class="generator-help"></p>
+  <p id="unityPackStatus" role="status"></p>
+  <div><button id="unityPackSubmit" class="primary" type="button">Xuất bộ</button></div>
+ </div>
+</dialog>
 <dialog id="coverageDialog" aria-labelledby="coverageTitle">
  <div class="dialog-head"><h2 id="coverageTitle">So đồ che nhau trước và sau thay ảnh</h2><button data-close="coverageDialog" aria-label="Đóng">✕</button></div>
  <div class="dialog-content">
-  <p class="generator-help">So cùng một bố cục với ảnh cũ và ảnh mới. Danh sách chỉ hiện những món có thay đổi về cách bị che.</p>
+  <p id="coverageHelp" class="generator-help"></p>
   <p id="coverageStatus" role="status"></p>
+  <div class="inline flex-wrap">
+   <span id="coverageRuleLabel"></span>
+   <select id="coverageMaskSource" aria-label="Nguồn viền để so" disabled>
+    <option value="unity-art">Viền riêng hai bộ PNG</option>
+    <option value="unity">Đối chiếu Unity Android</option>
+   </select>
+   <button id="coverageSolve" type="button" aria-controls="coverageSolutions" disabled>So đường giải</button>
+   <button id="coverageRepair" class="primary" type="button" disabled>Thử chỉnh vị trí</button>
+  </div>
+  <section id="coverageSolutions" class="coverage-solutions" aria-label="Bảng so sánh đường giải" hidden>
+   <p class="generator-help">Ưu tiên đỉnh khay thấp nhất, sau đó ít lượt vào khay hơn. Điểm khó dựa trên 32 lượt bot cho mỗi bản.</p>
+   <p id="coverageSolveStatus" role="status"></p>
+   <div class="coverage-table-scroll" tabindex="0" aria-label="Kết quả đường giải"><table id="coverageSolveSummary" class="coverage-table"></table></div>
+   <div id="coverageMoveScroll" class="coverage-table-scroll coverage-moves" tabindex="0" aria-label="Từng lượt giải" hidden><table id="coverageSolveMoves" class="coverage-table"></table></div>
+  </section>
+  <section id="coverageComparison" class="coverage-comparison" aria-labelledby="coverageComparisonTitle" hidden>
+   <h3 id="coverageComparisonTitle"></h3>
+   <div id="coverageChangeRows" class="coverage-change-rows"></div>
+   <div class="coverage-pair-head"><p id="coveragePairName" class="coverage-pair-name" aria-live="polite"></p><button id="coveragePairOnBoard" type="button">Xem cặp trên màn</button></div>
+   <div class="coverage-legend"><span><i class="coverage-legend-target"></i> Món bị che</span><span><i class="coverage-legend-overlap"></i> <span id="coverageOverlapLabel">Vùng bị các món đã chọn che</span></span></div>
+   <div class="coverage-panes">
+    <figure><figcaption><div><strong>Ảnh cũ</strong><b id="coverageBeforePercent"></b></div><span id="coverageBeforeNote"></span></figcaption><canvas id="coverageBefore" width="420" height="210" aria-label="Quan hệ che với ảnh cũ" aria-describedby="coverageBeforePercent coverageBeforeNote"></canvas></figure>
+    <figure><figcaption><div><strong id="coverageAfterTitle">Ảnh mới</strong><b id="coverageAfterPercent"></b></div><span id="coverageAfterNote"></span></figcaption><canvas id="coverageAfter" width="420" height="210" aria-label="Quan hệ che với ảnh mới" aria-describedby="coverageAfterPercent coverageAfterNote"></canvas></figure>
+   </div>
+   <p id="coveragePairExplanation" class="coverage-explanation"></p>
+  </section>
+  <div class="coverage-filter">
+   <label class="inline" title="Chỉ hiện khi một đường thắng lấy được món ở bản này nhưng ở cùng lượt món đó vẫn bị che ở bản kia"><input id="coverageImpactOnly" type="checkbox" checked disabled> Chỉ hiện thay đổi ảnh hưởng lượt giải</label>
+   <small id="coverageImpactStatus" role="status"></small>
+  </div>
   <div id="coverageRows"></div>
-  <button id="coverageRepair" class="primary" type="button" disabled>Thử chỉnh vị trí</button>
  </div>
 </dialog>
 <dialog id="variantDialog"><div class="dialog-head"><h2>Chỉnh sửa tự động</h2><button id="closeVariants" data-close="variantDialog" aria-label="Đóng">✕</button></div>
@@ -159,12 +213,15 @@
 <script defer src="./data/gdd-redraw-backgrounds.js"></script>
 <script defer src="./data/roomsort-new-catalog.js"></script>
 <script defer src="./data/surface-rails.js"></script>
+<script defer src="./data/gdd-unity-index.js"></script>
 <script defer src="./data/levels.js"></script>
 <script defer src="./data/unity-coverage.js"></script>
+<script defer src="./data/preview-masks.js"></script>
 <script defer src="./vendor/jszip.min.js"></script>
 <script defer src="./unity-coverage.js"></script>
 <script defer src="./game.js"></script>
 <script defer src="./offline.js"></script>
+<script defer src="./unity-pack.js"></script>
 <script defer src="./generator.js"></script>
 <script defer src="./bot.js"></script>
 <script defer src="./variant.js"></script>

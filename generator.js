@@ -105,11 +105,12 @@ const TidyGenerator = (() => {
     return !!candidate&&(!best||candidate.peak<best.peak||candidate.peak===best.peak&&candidate.waits<best.waits);
   }
 
-  function bestRoute(board,route,selected=null){
+  function bestRoute(board,route,selected=null,preferPath){
     if(!route?.path)return selected;
-    if(selected?.proof.peak===board.peak&&selected.proof.waits===0)return selected;
+    if(!preferPath&&selected?.proof.peak===board.peak&&selected.proof.waits===0)return selected;
     const proof=verifyPlaytestRoute(board.copy(),route.path);
-    return betterProof(proof,selected?.proof)?{route,proof}:selected;
+    const tied=proof&&selected&&proof.peak===selected.proof.peak&&proof.waits===selected.proof.waits;
+    return betterProof(proof,selected?.proof)||tied&&preferPath?.(route.path,selected.route.path)?{route,proof}:selected;
   }
 
   async function searchWinningRoute(board,model,isCurrent,deadline=performance.now()+8_000){

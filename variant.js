@@ -440,6 +440,11 @@ const TidyVariant = (() => {
     return {score:Math.round(score*10)/10,won,trials,meanPeak:Math.round(10*peak/trials)/10,winningPeak:proof?.peak??null,panels};
   }
 
+  function scorePlaytest(board,proof){
+    const bot=TidyBot.fromPlaytest(board);
+    return measureDifficulty({bot,runs:solveTrials.map(trial=>bot.run(trial))},proof);
+  }
+
   function guidedRoute(bot,guide,weight){
     const ranks=new Map(guide.map((uid,i)=>[uid,i]));
     let state=bot.initial;
@@ -1059,5 +1064,5 @@ const TidyVariant = (() => {
       zones.every(zone=>inZone(next,zone)===anchors.get(item.uid).includes(zone));
   }
 
-  return {make,signature,repairGuard};
+  return {make,signature,repairGuard,scorePlaytest};
 })();

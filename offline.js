@@ -7,6 +7,7 @@ const Offline = (() => {
   const limit = 96 * 1024 * 1024;
   const folderLimit = 256 * 1024 * 1024;
   const levelFile = /\.(json(?:\.gz)?|zip)$/i;
+  const packMetadata = file => /^(index|assets-used|asset index)\.json$/i.test(file.split(/[\\/]/).at(-1));
   const prefix = 'Art/RoomSortOffline/';
   const items = new Map(catalog.items.map(row => [row.path, row]));
   const rooms = new Map(catalog.backgrounds.map(row => [row.path, row]));
@@ -17,6 +18,8 @@ const Offline = (() => {
   const gddTidyArt = new Map(Object.entries(window.TIDY_GDD_TIDY_ART ?? {}));
   const exportPaths = new Map(gddTidyArt);
   const previewArt = new Set(window.TIDY_PREVIEW_ART ?? []);
+  let previewMasksRequest;
+  let previewMasks = new Map();
   const gddRoomPaths = new Map((window.TIDY_GDD_BACKGROUNDS ?? []).map((path,i)=>[path,`${prefix}Rooms/bg_tidy_${i+1}.jpg`]));
   const namedItems = new Map(), namedRooms = new Map();
   const bundledItems = new Map();
@@ -46,9 +49,104 @@ const Offline = (() => {
   function shape(path) {
     const row = items.get(path);
     if (!row) throw Error(`Thiếu sprite ${path}`);
-    const bits = atob(row.bits);
-    const alpha = Array.from({length: row.maskW * row.maskH}, (_, i) => (bits.charCodeAt(i >> 3) >> (i & 7)) & 1);
-    return {w: row.w, h: row.h, maskW: row.maskW, maskH: row.maskH, alpha, unityPath: unityItemPath(row)};
+    return {w: row.w, h: row.h, ...decodeMask(row.maskW,row.maskH,row.bits), unityPath: unityItemPath(row)};
+  }
+
+  function decodeMask(maskW,maskH,packed) {
+    const bits=atob(packed);
+    const alpha=Array.from({length:maskW*maskH},(_,i)=>(bits.charCodeAt(i>>3)>>(i&7))&1);
+    return {maskW,maskH,alpha};
+  }
+
+  function loadPreviewMasks() {
+    return previewMasksRequest??=(async()=>{
+      const encoded=window.TIDY_PREVIEW_MASKS_GZIP;
+      if(!encoded)throw Error('Thiếu dữ liệu viền của hai bộ art. Chạy lại build_preview_masks.py.');
+      const bytes=Uint8Array.from(atob(encoded),char=>char.charCodeAt(0));
+      const rows=JSON.parse(new TextDecoder().decode(await readGzip(bytes,limit,limit)));
+      previewMasks=new Map(rows.map(([name,original,newArt,originalPixels,newPixels,alignment])=>
+        [name,{original,new:newArt??original,pixels:{original:originalPixels,new:newPixels??originalPixels},alignment}]));
+      delete window.TIDY_PREVIEW_MASKS_GZIP;
+    })();
+  }
+
+  async function reloadPreviewMasks(){
+    const script=document.createElement('script');
+    try{
+      await new Promise((resolve,reject)=>{
+        script.src=`./data/preview-masks.js?reload=${Date.now()}`;
+        script.onload=resolve;
+        script.onerror=()=>reject(Error('Không tải lại được dữ liệu viền ảnh.'));
+        document.head.append(script);
+      });
+      previewMasksRequest=null;
+      await loadPreviewMasks();
+    }finally{script.remove();}
+  }
+
+  const decodedPreviewMasks=new WeakMap();
+  const decodedPreviewPixels=new WeakMap();
+  const maskKeys=new WeakMap();
+  function contentKey(text) {
+    let first=2166136261, second=0x9e3779b9;
+    for(let i=0;i<text.length;i++){
+      const code=text.charCodeAt(i);
+      first=Math.imul(first^code,16777619);
+      second=Math.imul(second^code,0x85ebca6b);
+    }
+    return [text.length,(first>>>0).toString(36),(second>>>0).toString(36)].join(':');
+  }
+
+  function packedMaskKey(record,width,height,bits) {
+    if(!maskKeys.has(record))maskKeys.set(record,`${width}×${height}:${contentKey(bits)}`);
+    return maskKeys.get(record);
+  }
+  function previewMaskRecord(path) {
+    const item=items.get(path),canonical=item&&unityItemPath(item);
+    if(!previewArt.has(canonical))return null;
+    return previewMasks.get(canonical.split('/').at(-1));
+  }
+
+  function previewShape(path,mode) {
+    const row=previewMaskRecord(path)?.[mode];
+    if(!row)return null;
+    if(!decodedPreviewMasks.has(row))decodedPreviewMasks.set(row,decodeMask(...row));
+    return decodedPreviewMasks.get(row);
+  }
+
+  function coverageMaskKey(path,mode,rule) {
+    const preview=previewMaskRecord(path);
+    if(preview){
+      const tap=preview[mode], hit=packedMaskKey(tap,...tap);
+      if(rule!=='unity')return hit;
+      const cover=preview.pixels[mode];
+      return `${hit}/${packedMaskKey(cover,...cover)}`;
+    }
+    const row=items.get(path);
+    return row?packedMaskKey(row,row.maskW,row.maskH,row.bits):'missing';
+  }
+
+  function previewAlignment(before,after) {
+    const record=previewMaskRecord(after);
+    if(!record?.alignment||previewMaskRecord(before)!==record)return null;
+    const [dx,dy]=record.alignment,[width,height]=record.pixels.new;
+    return [dx/width,-dy/height];
+  }
+
+  async function previewUnityShape(path,mode) {
+    const record=previewMaskRecord(path);
+    if(!record)return null;
+    const pixels=record.pixels[mode];
+    if(!pixels)throw Error('Thiếu dữ liệu điểm ảnh Unity. Chạy lại build_preview_masks.py.');
+    if(!decodedPreviewPixels.has(pixels)){
+      decodedPreviewPixels.set(pixels,(async()=>{
+        const [width,height,encoded]=pixels;
+        const bytes=Uint8Array.from(atob(encoded),char=>char.charCodeAt(0));
+        const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'));
+        return UnityCoverage.alphaPixels(width,height,new Uint8Array(await new Response(stream).arrayBuffer()));
+      })());
+    }
+    return {...previewShape(path,mode),unityPixels:await decodedPreviewPixels.get(pixels)};
   }
 
   function previewPath(path) {
@@ -356,6 +454,10 @@ const Offline = (() => {
         if (levels.length + rejected.length >= 2000) throw Error('Mỗi lượt tối đa 2000 màn');
         try {
           const l = convertLevel(raw,mode,rows.length > 1 ? `${stem(file)}-${i+1}` : stem(file));
+          const filename=stem(file);
+          if(rows.length===1&&l.origin?.format==='unity'&&/^Level_[1-9]\d{0,8}( Hard)?$/.test(filename)){
+            l.origin.unityFilename=filename+'.json';
+          }
           let key = l.key, n = 2;
           while (usedKeys.has(key)) key = `${l.key.slice(0,70)}-${n++}`;
           usedKeys.add(key);
@@ -445,7 +547,7 @@ const Offline = (() => {
         const bytes = new Uint8Array(await file.arrayBuffer());
         if (!/\.zip$/i.test(name)) { await parse(name,bytes); continue; }
         const zip = await JSZip.loadAsync(bytes);
-        const members = Object.values(zip.files).filter(m => !m.dir && /\.json(?:\.gz)?$/i.test(m.name));
+        const members = Object.values(zip.files).filter(m => !m.dir && /\.json(?:\.gz)?$/i.test(m.name) && !packMetadata(m.name));
         if (members.length > 2000 || !members.length) throw Error('ZIP phải có từ 1 đến 2000 file JSON hoặc JSON.GZ');
         for (const member of members) {
           try { await parse(member.name,await readZipMember(member,budget,maxBytes)); }
@@ -466,8 +568,7 @@ const Offline = (() => {
 
   async function importFolder(files, mode) {
     const relative = file => file.webkitRelativePath || file.name;
-    const selected = files.filter(file => levelFile.test(file.name) &&
-      !/^(index|assets-used|asset index)\.json$/i.test(file.name));
+    const selected = files.filter(file => levelFile.test(file.name) && !packMetadata(file.name));
     if (!selected.length) throw Error('Không tìm thấy file level trong thư mục.');
     if (selected.length > 2000) throw Error('Mỗi lượt tối đa 2000 file level.');
     if (selected.reduce((bytes,file) => bytes + file.size,0) > folderLimit) throw Error(sizeError(folderLimit));
@@ -503,11 +604,16 @@ const Offline = (() => {
       artTheme:bg.asset.startsWith(prefix) ? 'RoomSort' : 'TidyRoom',order,content,issues:[],proof:proofRoute(level) ?? []};
   }
 
+  function unityAssetPaths(level) {
+    return new Set([unityRoomPath(rooms.get(level.background.asset)),
+      ...level.items.map(it=>unityItemPath(items.get(it.asset)))]);
+  }
+
   function formatJson(data,indent=2) {
     const text = JSON.stringify(data,null,indent);
     return text.replace(/"(alpha|bits)": \[([\s\d,]+)\]/g,(_,field,values)=>
       `"${field}": [${values.replace(/\s+/g,'')}]`);
   }
 
-  return {catalog,sources,artURL,shape,validate,library,importFiles,importFolder,unity,compact,compactPack,formatJson,proofRoute,attachProof};
+  return {catalog,sources,artURL,shape,loadPreviewMasks,reloadPreviewMasks,previewShape,previewUnityShape,previewAlignment,contentKey,coverageMaskKey,validate,library,importFiles,importFolder,unity,unityAssetPaths,compact,compactPack,formatJson,proofRoute,attachProof};
 })();
