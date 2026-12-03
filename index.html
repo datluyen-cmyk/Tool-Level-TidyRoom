@@ -59,6 +59,8 @@
    <div class="layers" id="layers"></div>
   </div>
   <div id="boxPanel" class="panel" hidden>
+   <label class="stack">Luật đồ bị che<select id="colliderRule"><option value="unity">Unity hiện tại</option><option value="roomsort">RoomSort · 4,5%</option></select></label>
+   <small id="colliderNote" hidden></small>
    <label class="stack">Luật khay chờ<select id="rule"><option value="strict">Thua khi đầy 5 slot</option><option value="direct">Đầy khay: được lấy đồ vào thẳng hộp</option></select></label>
    <div class="listhead"><strong>Hàng đợi hộp</strong><small>2 hộp mở lúc đầu</small></div><div id="orders"></div>
    <div class="box-add"><select id="groupOrder" aria-label="Nhóm hộp"></select><button id="addBox">+ Hộp</button></div>
@@ -158,7 +160,9 @@
 <script defer src="./data/roomsort-new-catalog.js"></script>
 <script defer src="./data/surface-rails.js"></script>
 <script defer src="./data/levels.js"></script>
+<script defer src="./data/unity-coverage.js"></script>
 <script defer src="./vendor/jszip.min.js"></script>
+<script defer src="./unity-coverage.js"></script>
 <script defer src="./game.js"></script>
 <script defer src="./offline.js"></script>
 <script defer src="./generator.js"></script>

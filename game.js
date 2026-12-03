@@ -1,6 +1,9 @@
 const TidyGame = (() => {
 const sorted = items => [...items].sort((a,b)=>a.layer-b.layer);
 const ROUND = n=>Math.round(n*1000)/1000;
+let coverageRule='unity';
+function setCoverageRule(rule){coverageRule=rule==='roomsort'?'roomsort':'unity';}
+const getCoverageRule=()=>coverageRule;
 const layoutKey = items => JSON.stringify(sorted(items).map(i=>[
   i.asset,i.x,i.y,i.width,i.height,i.scaleX,i.scaleY,i.angle,
 ]));
@@ -10,6 +13,12 @@ function geometry(item, mask){
   const a=item.angle*Math.PI/180, c=Math.cos(a), s=Math.sin(a);
   const halfW=Math.abs(item.width*item.scaleX)/2, halfH=Math.abs(item.height*item.scaleY)/2;
   return {item,mask,c,s,hx:Math.abs(c)*halfW+Math.abs(s)*halfH,hy:Math.abs(s)*halfW+Math.abs(c)*halfH};
+}
+
+function coverGeometry(item,mask,rule){
+  const g=geometry(item,mask);
+  if(rule==='unity')g.unityMask=UnityCoverage.forSprite(mask?.unityPath,mask);
+  return g;
 }
 
 function fitsBackground(background, item){
@@ -155,7 +164,7 @@ function artCover(points,upper){
 
 function stackLayers(items,masks){
   const order=sorted(items);
-  const shapes=order.map(it=>geometry(it,masks.get(it.asset)));
+  const shapes=order.map(it=>coverGeometry(it,masks.get(it.asset),coverageRule));
   const layers=new Map(order.map(it=>[it.uid,{depth:0,above:null,below:null}]));
   const parent=order.map((_,i)=>i);
   const root=i=>{
@@ -164,6 +173,10 @@ function stackLayers(items,masks){
   };
   const samples=[];
   const samplesOverlap=(from,other)=>{
+    if(coverageRule==='unity'){
+      const points=samples[from]??(samples[from]=UnityCoverage.worldSamples(shapes[from]));
+      return UnityCoverage.covers(points,other);
+    }
     const points=samples[from]??(samples[from]=opaquePoints(shapes[from]));
     let remaining=Math.max(1,Math.ceil(coverThreshold*points.length));
     for(const [x,y] of points)if(hit(other,x,y)&&--remaining===0)return true;
@@ -198,9 +211,10 @@ function check(level){
 
 // Mirrors TidyModel's image collision and box / tray settlement.
 class Playtest{
-  constructor(level,masks){
-    this.level=level;this.items=sorted(level.items);this.geom=this.items.map(i=>geometry(i,masks.get(i.asset)));
-    this.source=sourceGeometry(level);
+  constructor(level,masks,rule=coverageRule){
+    this.coverageRule=rule;
+    this.level=level;this.items=sorted(level.items);this.geom=this.items.map(i=>coverGeometry(i,masks.get(i.asset),rule));
+    this.source=rule==='roomsort'?sourceGeometry(level):null;
     if(this.geom.some(g=>!g.mask))throw Error('Chưa đủ viền ảnh để playtest.');
     this.room=new Set(this.items.map((_,i)=>i));this.tray=[];this.cache=new Map();this.boxes=[{index:-1,count:0},{index:-1,count:0}];
     this.next=0;this.moves=0;this.peak=0;this.delivered=0;this.state='playing';this.log=[];
@@ -240,6 +254,16 @@ class Playtest{
   box(group){let best=-1;this.boxes.forEach((b,i)=>{if(this.order(b)?.group===group&&(best<0||b.count>this.boxes[best].count))best=i});return best;}
   coverData(uid){
     if(this.cache.has(uid))return this.cache.get(uid);
+    if(this.coverageRule==='unity'){
+      const lower=this.geom[uid],points=UnityCoverage.worldSamples(lower),covers=[];
+      for(let j=uid+1;j<this.geom.length;j++){
+        const upper=this.geom[j];
+        // The solver uses a full one-bit mask for each independently blocking pair.
+        if(boundsOverlap(lower,upper)&&UnityCoverage.covers(points,upper))covers.push({j,bits:[1],ratio:1});
+      }
+      const data={all:1,covers};
+      this.cache.set(uid,data);return data;
+    }
     if(this.source){
       const {samples:all,covers,pairs}=this.source[uid].reference;
       const data={all,covers:covers.map(cover=>({...cover,j:cover.uid})),pairs};
@@ -254,6 +278,7 @@ class Playtest{
   }
   covered(uid){
     const {all,covers,pairs}=this.coverData(uid);if(!covers.length)return false;
+    if(this.coverageRule==='unity')return covers.some(({j})=>this.room.has(j));
     const alive=covers.filter(({j})=>this.room.has(j));
     if(this.source&&alive.length<=2){
       if(alive.some(cover=>cover.ratio>=coverThreshold))return true;
@@ -317,7 +342,10 @@ class Playtest{
       }
       return null;
     }
-    const exposed=([x,y])=>hit(g,x,y)&&!covers.some(({j:other})=>this.room.has(other)&&hit(this.geom[other],x,y));
+    const above=this.coverageRule==='unity'
+      ? [...this.room].filter(i=>i>j&&boundsOverlap(g,this.geom[i]))
+      : covers.map(({j})=>j).filter(i=>this.room.has(i));
+    const exposed=([x,y])=>hit(g,x,y)&&!above.some(i=>hit(this.geom[i],x,y));
     const center=[item.x,item.y];
     if(hit(g,...center)&&![...this.room].some(other=>other>j&&hit(this.geom[other],...center)))return center;
     return opaquePoints(g).find(exposed)??null;
@@ -341,5 +369,5 @@ class Playtest{
   }
 }
 return {sorted, ROUND, fitsBackground, itemBounds, stackLayers, itemAt, check, Playtest, layoutKey, sourceGeometry, reorderSourceGeometry,
-  geometry, boundsOverlap, opaquePoints, artCover, coverThreshold, bitCount};
+  geometry, boundsOverlap, opaquePoints, artCover, coverThreshold, bitCount, getCoverageRule, setCoverageRule};
 })();

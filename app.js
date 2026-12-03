@@ -1,4 +1,4 @@
-const {Playtest, sorted, check, itemBounds, stackLayers, itemAt, ROUND} = TidyGame;
+const {Playtest, sorted, check, itemBounds, stackLayers, itemAt, ROUND, getCoverageRule, setCoverageRule} = TidyGame;
 
 const $=id=>document.getElementById(id), canvas=$('board'), ctx=canvas.getContext('2d');
 const create=(tag,txt,cls)=>{const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e};
@@ -16,6 +16,7 @@ function activeArtSource(){
 const assetURL=(key,mode=activeArtSource())=>Offline.artURL(key,mode)+(artRevision?`?art=${artRevision}`:'');
 const say=s=>{$('notice').textContent=s};
 const canvasDropMessage='Thả món đồ trong vùng canvas.';
+const coveragePreference='tidy-collider-rule';
 const coordinateMessage='Tọa độ vượt phạm vi lưu của level.';
 const validItemPosition=({x,y})=>Math.abs(x)<=1e7&&Math.abs(y)<=1e7;
 let catalog,level=null,assetLookup=new Map(),groupNames=new Map(),batch=null,batchPos=-1,pending=null,game=null,playingLoad=false;
@@ -310,7 +311,7 @@ function renderBatch(){
   const failures=batch.routeFailures;
   if(failures?.[batchPos]&&failures[batchPos].key!==solveKey(level,false))delete failures[batchPos];
   const levelLabel=(doc,i)=>`${i+1}. ${doc.name} · ${doc.items.length} món`+
-    (failures?.[i]?' · [Chưa tìm thấy đường giải]':'');
+    (failures?.[i]?.rule===getCoverageRule()?' · [Chưa tìm thấy đường giải]':'');
   const select=$('batchLevel');
   if(listedBatch!==batch||select.options.length!==batch.levels.length){
     select.replaceChildren(...batch.levels.map((doc,i)=>option(i,levelLabel(doc,i))));
@@ -560,7 +561,7 @@ async function createVariants(all){
     .filter(doc=>doc.key.startsWith(prefix)).map(TidyVariant.signature));
   const status=$('variantStatus'),progress=$('variantProgress'),job={cancelled:false};
   const controls=['closeVariants','variantOne','variantAll','variantMode','variantStrength','variantDifficulty','variantSearch'];
-  variantJob=job;variantPack=null;
+  variantJob=job;variantPack=null;renderCoverageRule();
   controls.forEach(id=>$(id).disabled=true);
   $('cancelVariants').hidden=false;$('cancelVariants').disabled=false;
   $('downloadVariants').hidden=true;$('variantSkipped').hidden=true;$('variantRows').replaceChildren();
@@ -626,6 +627,7 @@ async function createVariants(all){
   }catch(error){status.textContent=error.message;}
   finally{
     variantJob=null;
+    renderCoverageRule();
     controls.forEach(id=>$(id).disabled=false);
     $('variantOne').disabled=!check(level).ok;
     $('cancelVariants').hidden=true;
@@ -791,7 +793,7 @@ async function generate(scatterLayout){
       if(!snapshot.items.length)throw Error('Đặt ít nhất một món đồ trước khi sinh hộp.');
       if(snapshot.boxes.length&&!confirm('Tạo lại hàng đợi hộp từ bố cục hiện tại? Có thể Hoàn tác sau khi sinh.'))return;
     }
-    generationBusy=true;renderPanel();renderVariantPreview();$('play').disabled=true;
+    generationBusy=true;renderPanel();renderVariantPreview();renderCoverageRule();$('play').disabled=true;
     say(scatterLayout?'Đang rải đồ và kiểm tra đường thắng…':'Đang sinh hộp và kiểm tra đường thắng…');
     await new Promise(resolve=>requestAnimationFrame(resolve));
     const pieces=useZones?await scatterPieces(snapshot,template,groups):null;
@@ -1090,7 +1092,7 @@ function render(){
   layerView=null;editorOrder=null;selectionBounds=null;
   canvas.classList.toggle('play-mode',!!game);
   const originalHit=$('legacyHit');
-  originalHit.hidden=!/^gdd-redraw-\d{2}$/.test(level.key);
+  originalHit.hidden=getCoverageRule()!=='roomsort'||!/^gdd-redraw-\d{2}$/.test(level.key);
   if(originalHit.hidden||legacyHitActive&&!legacyHitGeometry(level))legacyHitActive=false;
   originalHit.disabled=!!game||playingLoad;
   originalHit.classList.toggle('active',legacyHitActive);
@@ -1363,7 +1365,8 @@ function drawSelection(){
 function drawHitAreas(items){
   const targets=!game&&selection.size?selection:new Set(hitProbe?[hitProbe]:[]);
   if(!showHitArea||!targets.size)return;
-  const source=game?game.source:legacyHitActive?legacyHitGeometry(level):TidyGame.sourceGeometry(level);
+  const source=game?game.source:getCoverageRule()==='roomsort'
+    ? (legacyHitActive?legacyHitGeometry(level):TidyGame.sourceGeometry(level)) : null;
   const sourceIndices=editingPlaytest&&source?new Map(sorted(level.items).map((it,index)=>[it.uid,index])):null;
   for(const [index,item] of items.entries()){
     if(!targets.has(item.uid)||game&&!game.room.has(index))continue;
@@ -1918,7 +1921,7 @@ function resetHint(){
     schedule();
   },3000);
 }
-function restart(){if(!game)return;clearBotReplay();game=new Playtest(game.level,masks);flash=null;resetHint();renderPlay();schedule();say('Đã bắt đầu lại màn.');}
+function restart(){if(!game)return;clearBotReplay();game=new Playtest(game.level,masks,game.coverageRule);flash=null;resetHint();renderPlay();schedule();say('Đã bắt đầu lại màn.');}
 function playtestDocument(){
   const doc=clone(level),geometry=legacyHitActive&&legacyHitGeometry(level);
   if(geometry)doc.sourceGeometry={layout:TidyGame.layoutKey(doc.items),items:geometry};
@@ -1928,7 +1931,7 @@ function playtestDocument(){
 function solveKey(doc=level,legacy=legacyHitActive){
   const order=sorted(doc.items);
   return JSON.stringify([TidyGame.layoutKey(order),order.map(it=>it.group),doc.boxes.map(box=>[box.group,box.count]),
-    doc.rule,legacy,!!TidyGame.sourceGeometry(doc)]);
+    doc.rule,getCoverageRule(),legacy,!!TidyGame.sourceGeometry(doc)]);
 }
 
 function recordBatchRoute(key,found){
@@ -1937,7 +1940,7 @@ function recordBatchRoute(key,found){
     if(!batch.routeFailures?.[batchPos])return;
     delete batch.routeFailures[batchPos];
   }else{
-    (batch.routeFailures??={})[batchPos]={key};
+    (batch.routeFailures??={})[batchPos]={key,rule:getCoverageRule()};
   }
   renderBatch();
   saveSoon();
@@ -1972,7 +1975,19 @@ function currentBotStall(){
   return level===botStall.level&&solveKey()===botStall.key?botStall:null;
 }
 
+function canSetCoverageRule(){
+  return !game&&!playingLoad&&!generationBusy&&!variantJob&&!variantPreview&&!editingPlaytest&&!drag&&!busyImport;
+}
+function renderCoverageRule(){
+  const select=$('colliderRule'),note=$('colliderNote');
+  select.value=getCoverageRule();
+  select.disabled=!canSetCoverageRule();
+  const approximated=select.value==='unity'?(level?.items.filter(it=>!UnityCoverage.hasSprite(masks.get(it.asset)?.unityPath)).length??0):0;
+  note.hidden=approximated===0;
+  if(approximated)note.textContent=`${approximated} món chưa có viền từ Unity, dùng viền từ catalog.`;
+}
 function renderSolveControls(){
+  renderCoverageRule();
   const check=$('checkSolvable'),resume=$('resumeStalled');
   check.hidden=!!game;
   check.disabled=playingLoad||generationBusy||!!editorSolveJob;
@@ -2640,6 +2655,15 @@ function bind(){
     $(k).value=it[k];
   };
   $('itemGroup').onchange=()=>{const it=item();if(!it)return;const g=+$('itemGroup').value;patch(()=>{it.group=g;it.targetType=level.boxes.find(o=>o.group===g)?.targetType??level.items.find(i=>i!==it&&i.group===g)?.targetType??g;});};
+  $('colliderRule').onchange=event=>{
+    const rule=event.target.value;
+    if(!canSetCoverageRule()||rule===getCoverageRule()){renderCoverageRule();return;}
+    setCoverageRule(rule);
+    try{localStorage.setItem(coveragePreference,rule);}catch{}
+    legacyHitActive=false;hitProbe=null;botStall=null;listedBatch=null;
+    render();if(level.items.length)queueSolvabilityCheck();
+    say(rule==='unity'?'Đang tính đồ bị che theo Unity.':'Đang tính đồ bị che theo RoomSort.');
+  };
   $('rule').onchange=()=>{
     const rule=$('rule').value;
     if(!canEdit()||drag||level.rule===rule)return;
@@ -2905,6 +2929,8 @@ async function saveLevelFile(format){
 }
 
 async function initialize(){
+  try{setCoverageRule(localStorage.getItem(coveragePreference));}catch{}
+  await UnityCoverage.load();
   catalog=Offline.catalog;
   assetLookup=new Map(catalog.items.map(a=>[a.path,a]));
   groupNames=new Map(catalog.items.filter(a=>a.group!==null).map(a=>[a.group,a.label]));

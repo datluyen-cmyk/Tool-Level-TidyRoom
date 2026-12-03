@@ -48,7 +48,7 @@ const Offline = (() => {
     if (!row) throw Error(`Thiếu sprite ${path}`);
     const bits = atob(row.bits);
     const alpha = Array.from({length: row.maskW * row.maskH}, (_, i) => (bits.charCodeAt(i >> 3) >> (i & 7)) & 1);
-    return {w: row.w, h: row.h, maskW: row.maskW, maskH: row.maskH, alpha};
+    return {w: row.w, h: row.h, maskW: row.maskW, maskH: row.maskH, alpha, unityPath: unityItemPath(row)};
   }
 
   function previewPath(path) {

@@ -6,6 +6,8 @@ Chọn **Nhập level → GDD gốc · 137 màn** hoặc **GDD cập nhật · 1
 
 Đổi **Art gốc / Art mới** trong cột Catalog hoặc nhấn **9 / 0** để đối chiếu cùng một level. Hai bộ ảnh dùng `Art/Original/RoomSortOffline/{Items,Rooms}` và `Art/New/RoomSortOffline/{Items,Rooms}`. Sau khi thay ảnh cùng tên trong một bộ, bấm **Nạp lại ảnh**. JSON Unity tiếp tục dùng đường dẫn `Art/RoomSortOffline/…` của gói xuất Unity.
 
+Trong **Hộp & luật → Luật đồ bị che**, mặc định là **Unity hiện tại**. Tool dùng viền sprite đã import cho Android, lấy mẫu trên lưới 24×24 và xét từng món phía trên. Với asset ngoài project Unity, tool dùng viền trong catalog và hiện số món dùng viền thay thế. Chọn **RoomSort · 4,5%** để dùng luật cộng diện tích bị che. Playtest, bot, Check solvable, sinh hộp và chỉnh sửa tự động dùng cùng lựa chọn. Dữ liệu viền Unity nằm trong `data/unity-coverage.js`, theo sprite mà JSON Unity tham chiếu, kể cả khi đang đổi bộ ảnh hiển thị.
+
 Mở **Nhập level → RoomSort New · 160 màn** để xem tuyến level của bản RoomSort 1.0.24. Mục **Asset theo level** cũng có bộ này để chọn đồ theo màn. Ảnh của bản tham chiếu nằm trong `Art/Original/RoomSortOffline/New`. Playtest dùng luật và vùng chạm của tool.
 
 Trong **Nhập level → Level tham chiếu**, chọn **Happy Tidy Room (Lumos)**, **Tidy Room Circle** hoặc **Amochioom (Room Sort)**. Tool hiển thị toàn nền. Camera trong game có cách zoom và căn khung riêng.
