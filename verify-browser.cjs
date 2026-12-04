@@ -1145,6 +1145,27 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
       await page.mouse.click(clickThrough.x,clickThrough.y);
       await wait(()=>game.state==='win');
       await page.locator('#exitPlay').click();
+      const unityBoxes=page.locator('#unityBoxUI');
+      assert.equal(await unityBoxes.getAttribute('aria-pressed'),'false');
+      await unityBoxes.click();
+      await page.locator('#play').click();
+      await wait(()=>game?.state==='playing'&&dims.preview);
+      assert.equal(await unityBoxes.getAttribute('aria-pressed'),'true');
+      assert.equal(await page.locator('.unity-waiting-slot').count(),7);
+      assert.equal(await page.locator('[data-unity-hud-hit]').count(),3);
+      assert.equal(await page.locator('.unity-box-progress').first().innerText(),'0/1');
+      const lock=await page.locator('.unity-goal-lock').boundingBox();
+      await page.mouse.click(lock.x+lock.width/2,lock.y+lock.height/2);
+      assert.equal(await page.evaluate(()=>game.moves),0);
+      assert.match(await page.locator('#notice').innerText(),/Hộp khóa nhận lượt bấm/);
+      await page.locator('#portrait').click();
+      await wait(()=>dims.preview&&Math.abs(dims.preview.width/dims.preview.height-9/16)<1e-8);
+      await page.locator('#portrait').click();
+      await wait(()=>dims.preview&&Math.abs(dims.preview.width/dims.preview.height-9/20)<1e-8);
+      await unityBoxes.click();
+      await wait(()=>!dims.preview);
+      assert.equal(await page.locator('#testTray .slot').count(),5);
+      await page.locator('#exitPlay').click();
     }
     await page.evaluate(([asset,room])=>{
       const doc=newLevel();

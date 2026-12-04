@@ -27,7 +27,7 @@ let catalog,level=null,assetLookup=new Map(),groupNames=new Map(),batch=null,bat
 let listedBatch=null,batchScan=null,batchScanJob=false,batchScanWake=null,batchCheckSaveTimer=null,queueRepairJob=null;
 let standardGroups=[];
 let selection=new Set(),clipboard=[],pasteOffset=0,marqueeMode=false,showPortrait=false;
-let showBoosterUI=false,showBoosterBanner=false;
+let showBoosterUI=false,showBoosterBanner=false,showUnityBoxUI=false;
 let history=[],future=[],kind='items',assetPage=0,showGrid=true,showBoxes=true,inspector='layer',space=false,drag=null,flash=null;
 let paletteGesture=null,ghost=null,idSerial=0;
 let assetTab='itemsTab',gddItemPaths=null,gddCatalogError='';
@@ -1594,7 +1594,7 @@ function focusBounds(b){
   if(!b)return;
   const w=canvas.clientWidth,h=canvas.clientHeight;
   const s=makeTransform(w,h).s/view.zoom;
-  const preview=boosterFrame(w,h);
+  const preview=unityPreviewFrame(w,h);
   const available=preview?.width??(showPortrait?Math.min(w,h*9/16):w);
   const zoom=Math.min(8,Math.max(.32,Math.min((available-32)/(b.right-b.left),((preview?.height??h)-82)/(b.top-b.bottom))/s));
   view={zoom,dx:-b.x*s*zoom,dy:b.y*s*zoom};
@@ -1644,8 +1644,10 @@ function duplicate(){
 }
 
 function schedule(){if(!frame)frame=requestAnimationFrame(()=>{frame=0;draw()});}
-function boosterFrame(w,h){
-  return showBoosterUI?UnityBoosterHUD.frame(w,h,showPortrait?9/16:undefined):null;
+const unityBoxesVisible=()=>!!game&&showUnityBoxUI;
+const unityPreviewActive=()=>showBoosterUI||unityBoxesVisible();
+function unityPreviewFrame(w,h){
+  return unityPreviewActive()?UnityBoosterHUD.frame(w,h,showPortrait?9/16:undefined):null;
 }
 function boosterLevelNumber(){
   const file=level.origin?.unityFilename??fileTargets.unity?.name;
@@ -1656,7 +1658,7 @@ function boosterLevelNumber(){
   return Number(fromTitle?.[1])||1;
 }
 function makeTransform(w,h){
-  const b=level.background,preview=boosterFrame(w,h);
+  const b=level.background,preview=unityPreviewFrame(w,h);
   if(preview){
     const {s,dx,dy,zoom}=UnityBoosterHUD.camera(preview,b,view,!!game);
     return {w,h,s,cx:w/2+dx,cy:h/2+dy,zoom,preview};
@@ -1667,9 +1669,14 @@ function makeTransform(w,h){
 function boosterAt(x,y,preview=dims.preview){
   return UnityBoosterHUD.at(preview,boosterLevelNumber(),showBoosterBanner,x,y);
 }
+function previewHudHit(x,y,preview=dims.preview){
+  const booster=showBoosterUI?boosterAt(x,y,preview):null;
+  if(booster)return 'Booster '+booster.name;
+  return unityBoxesVisible()?UnityBoxHUD.hit(preview,x,y):null;
+}
 function insidePreviewMap({preview},x,y){
   return !preview||(UnityBoosterHUD.contains(preview,x,y)&&
-    (!showBoosterBanner||y<preview.bottom-UnityBoosterHUD.bannerHeight*preview.scale));
+    (!(showBoosterUI&&showBoosterBanner)||y<preview.bottom-UnityBoosterHUD.bannerHeight*preview.scale));
 }
 const world=(x,y)=>[(x-dims.cx)/dims.s,(dims.cy-y)/dims.s];
 const screen=(x,y)=>[dims.cx+x*dims.s,dims.cy-y*dims.s];
@@ -1877,7 +1884,12 @@ function draw(){
       ctx.save();ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.beginPath();ctx.arc(gx,gy,8,0,Math.PI*2);ctx.stroke();ctx.restore();
     }
   }
-  if(dims.preview)UnityBoosterHUD.draw(ctx,dims.preview,boosterLevelNumber(),showBoosterBanner,showHitArea,schedule);
+  if(dims.preview&&showBoosterUI)UnityBoosterHUD.draw(ctx,dims.preview,boosterLevelNumber(),showBoosterBanner,showHitArea,schedule);
+  if(dims.preview&&unityBoxesVisible()){
+    const hud=$('boardHud');
+    UnityBoxHUD.place(hud,dims.preview);
+    hud.classList.toggle('unity-hud-hits',showHitArea);
+  }
   $('zoomText').textContent=`${Math.round((dims.preview?dims.s/dims.preview.scale:view.zoom)*100)}%`;
 }
 const pointer=e=>{const r=canvas.getBoundingClientRect();return {sx:e.clientX-r.left,sy:e.clientY-r.top};};
@@ -1915,12 +1927,12 @@ canvas.addEventListener('pointerdown',e=>{
   const {sx,sy}=pointer(e),[x,y]=world(sx,sy);
   const pan=e.button===1||e.button===2||(space&&e.button===0);
   if(game&&dims.preview){
-    const booster=boosterAt(sx,sy);
-    if(booster||!insidePreviewMap(dims,sx,sy)){
-      if(booster&&e.button===0&&!pan){
+    const hud=previewHudHit(sx,sy);
+    if(hud||!insidePreviewMap(dims,sx,sy)){
+      if(hud&&e.button===0&&!pan){
         const index=game.itemAt(x,y);
         const item=index===null?null:game.items[index];
-        say(`Booster ${booster.name} nhận lượt bấm${item?` ngay trên ${coverageItemLabel(item)}`:''}.`);
+        say(`${hud} nhận lượt bấm${item?` ngay trên ${coverageItemLabel(item)}`:''}.`);
         playHover=null;schedule();
       }
       return;
@@ -2018,7 +2030,7 @@ canvas.addEventListener('pointermove',e=>{
       if(probe!==hitProbe){hitProbe=probe;schedule();}
     }
     if(game){
-      if(dims.preview&&(!insidePreviewMap(dims,sx,sy)||boosterAt(sx,sy))){
+      if(dims.preview&&(!insidePreviewMap(dims,sx,sy)||previewHudHit(sx,sy))){
         if(playHover){playHover=null;schedule();}
       }else updatePlayHover(x,y);
       return;
@@ -2087,7 +2099,7 @@ canvas.addEventListener('lostpointercapture',e=>endDrag(e,true));
 canvas.addEventListener('wheel',e=>{
   if(!level)return;e.preventDefault();if(drag)return;
   const {sx,sy}=pointer(e),current=makeTransform(canvas.clientWidth,canvas.clientHeight);
-  if(game&&current.preview&&(!insidePreviewMap(current,sx,sy)||boosterAt(sx,sy,current.preview)))return;
+  if(game&&current.preview&&(!insidePreviewMap(current,sx,sy)||previewHudHit(sx,sy,current.preview)))return;
   const x=(sx-current.cx)/current.s,y=(current.cy-sy)/current.s;
   view.zoom=Math.max(.32,Math.min(8,current.zoom*Math.exp(-e.deltaY*.0018)));
   const d=makeTransform(current.w,current.h);
@@ -2138,6 +2150,7 @@ async function startPlay(){
     if(previous?.moves){
       next.editCheckpoint={moves:next.moves,path:matchesEditorSolve(solveFeedback)?solveFeedback.path:undefined};
     }
+    if(showUnityBoxUI&&!showBoosterUI&&!previous)view={zoom:1,dx:0,dy:0};
     game=next;editingPlaytest=null;playingLoad=false;resetHint();render();drawPalette();
     say(previous?`Đã tiếp tục Playtest ở lượt ${game.moves}.`:legacyHitActive?'Đang thử vùng chạm GDD gốc trên ảnh vẽ lại.':'Bấm đồ không bị đè để dọn. Có 2 hộp mở và 5 slot chờ.');
   }catch(e){say(e.message)}finally{playingLoad=false;renderVariantPreview();renderSolveControls();}
@@ -2192,6 +2205,7 @@ function renderBoxMatch(){
   message.textContent=`${selectedBox.label} · Hộp này ${forBox}/${selectedBox.count} món theo lượt · Cả nhóm ${have}/${capacity} món · ${status}`;
 }
 function renderBoxPreview(){
+  $('boardHud').classList.remove('unity-box-hud');
   const boxes=$('testBoxes');
   const left=boxPreviewLevel===level?boxes.scrollLeft:0;
   boxPreviewLevel=level;
@@ -2232,6 +2246,13 @@ function renderPlayHud({boxes:openBoxes,tray:waiting},board=game){
   $('boxMatch').hidden=true;
   boxes.classList.remove('editor-boxes');
   boxes.setAttribute('aria-label','Hộp đang mở');boxes.removeAttribute('tabindex');
+  const unity=unityBoxesVisible();
+  $('boardHud').classList.toggle('unity-box-hud',unity);
+  if(unity){
+    const orders=openBoxes.map(box=>({order:board.order(box),count:box.count}));
+    UnityBoxHUD.render(boxes,tray,orders,waiting.map(index=>board.items[index]),board.items,thumb);
+    return;
+  }
   boxes.replaceChildren(...openBoxes.map(b=>{
     const order=board.order(b),card=boxCard(order,b.count);
     if(!order)card.classList.add('empty-box-slot');
@@ -4147,7 +4168,7 @@ function bind(){
     if(!level)return;
     const w=canvas.clientWidth,h=canvas.clientHeight,b=level.background;
     const base=Math.min(Math.max(1,w-44)/b.width,Math.max(1,h-40)/b.height);
-    view={zoom:showBoosterUI?1:h/b.height/base,dx:0,dy:0};
+    view={zoom:unityPreviewActive()?1:h/b.height/base,dx:0,dy:0};
     schedule();
   };
   $('editHelp').onclick=()=>$('editorHelp').showModal();
@@ -4177,13 +4198,26 @@ function bind(){
   };
   $('boosterUI').onclick=()=>{
     if(drag)return;
+    const hadPreview=unityPreviewActive();
     showBoosterUI=!showBoosterUI;
     $('boosterUI').classList.toggle('active',showBoosterUI);
     $('boosterUI').setAttribute('aria-pressed',String(showBoosterUI));
     $('boosterBanner').hidden=!showBoosterUI;
-    view={zoom:1,dx:0,dy:0};playHover=null;
+    if(hadPreview!==unityPreviewActive())view={zoom:1,dx:0,dy:0};
+    playHover=null;
     if(showBoosterUI)say('Booster UI: Fit về góc camera lúc vào màn. Bật Viền chạm để xem vùng bấm.');
     schedule();
+  };
+  $('unityBoxUI').onclick=()=>{
+    if(drag)return;
+    const hadPreview=unityPreviewActive();
+    showUnityBoxUI=!showUnityBoxUI;
+    $('unityBoxUI').classList.toggle('active',showUnityBoxUI);
+    $('unityBoxUI').setAttribute('aria-pressed',String(showUnityBoxUI));
+    if(hadPreview!==unityPreviewActive())view={zoom:1,dx:0,dy:0};
+    if(game)renderPlayHud(playMotion?.game===game?playMotion:game);
+    else if(showUnityBoxUI)say('Playtest sẽ dùng UI hộp và khay chờ của Unity.');
+    playHover=null;schedule();
   };
   $('boosterBanner').onclick=()=>{
     showBoosterBanner=!showBoosterBanner;
