@@ -8,6 +8,7 @@ const Offline = (() => {
   const folderLimit = 256 * 1024 * 1024;
   const levelFile = /\.(json(?:\.gz)?|zip)$/i;
   const packMetadata = file => /^(index|assets-used|asset index)\.json$/i.test(file.split(/[\\/]/).at(-1));
+  const isLevelFolderFile = name => levelFile.test(name) && !packMetadata(name);
   const prefix = 'Art/RoomSortOffline/';
   const items = new Map(catalog.items.map(row => [row.path, row]));
   const rooms = new Map(catalog.backgrounds.map(row => [row.path, row]));
@@ -444,9 +445,9 @@ const Offline = (() => {
     return attachProof(attachGeometry(level,geometry),isUnity&&base===unityBackground?raw.proof:undefined);
   }
 
-  function convert(docs, mode, rejected = []) {
+  function convert(docs, mode, rejected = [], onSource) {
     const levels = [], usedKeys = new Set();
-    for (const [file,doc] of docs) {
+    for (const [file,doc,source] of docs) {
       let rows;
       try { rows = extractLevels(doc); }
       catch (error) { rejected.push({file,error:error.message}); continue; }
@@ -461,6 +462,8 @@ const Offline = (() => {
           let key = l.key, n = 2;
           while (usedKeys.has(key)) key = `${l.key.slice(0,70)}-${n++}`;
           usedKeys.add(key);
+          const format=raw.schema===schema?'full':raw.schema===compactSchema?'tool':l.origin?.format==='unity'?'unity':null;
+          if(source&&format)onSource?.(levels.length,{...source,format,index:i},l);
           levels.push(key === l.key ? l : {...l,key});
         } catch (error) {
           rejected.push({file,level:String(raw?.key ?? raw?.name ?? raw?.levelName ?? i+1).slice(0,120),error:error.message});
@@ -532,20 +535,21 @@ const Offline = (() => {
     });
   }
 
-  async function importFiles(files, mode, onSingleFormat, maxBytes = limit) {
+  async function importFiles(files, mode, onSingleFormat, maxBytes = limit, onSource) {
     let budget = maxBytes;
     const docs = [], rejected = [];
-    async function parse(name, bytes) {
-      if (/\.gz$/i.test(name) || (bytes[0] === 0x1f && bytes[1] === 0x8b)) bytes = await readGzip(bytes,budget,maxBytes);
+    async function parse(name, bytes, file) {
+      const gzip=/\.gz$/i.test(name) || (bytes[0] === 0x1f && bytes[1] === 0x8b);
+      if (gzip) bytes = await readGzip(bytes,budget,maxBytes);
       if (bytes.byteLength > budget) throw Error(sizeError(maxBytes));
       budget -= bytes.byteLength;
-      docs.push([name,JSON.parse(new TextDecoder().decode(bytes))]);
+      docs.push([name,JSON.parse(new TextDecoder().decode(bytes)),file?.folderSource&&{file:file.folderSource,gzip}]);
     }
     for (const file of files) {
       const name = file.webkitRelativePath || file.name;
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        if (!/\.zip$/i.test(name)) { await parse(name,bytes); continue; }
+        if (!/\.zip$/i.test(name)) { await parse(name,bytes,file); continue; }
         const zip = await JSZip.loadAsync(bytes);
         const members = Object.values(zip.files).filter(m => !m.dir && /\.json(?:\.gz)?$/i.test(m.name) && !packMetadata(m.name));
         if (members.length > 2000 || !members.length) throw Error('ZIP phải có từ 1 đến 2000 file JSON hoặc JSON.GZ');
@@ -555,7 +559,7 @@ const Offline = (() => {
         }
       } catch (error) { rejected.push({file:name,error:error.message}); }
     }
-    const pack = convert(docs, mode, rejected);
+    const pack = convert(docs, mode, rejected,onSource);
     if (onSingleFormat && files.length===1 && /\.json$/i.test(files[0].name) &&
         docs.length===1 && pack.levels.length===1 && !pack.rejected.length) {
       const raw = docs[0][1];
@@ -566,15 +570,16 @@ const Offline = (() => {
     return pack;
   }
 
-  async function importFolder(files, mode) {
+  async function importFolder(files, mode,onSource) {
     const relative = file => file.webkitRelativePath || file.name;
-    const selected = files.filter(file => levelFile.test(file.name) && !packMetadata(file.name));
+    const selected = files.filter(file => isLevelFolderFile(file.name));
     if (!selected.length) throw Error('Không tìm thấy file level trong thư mục.');
     if (selected.length > 2000) throw Error('Mỗi lượt tối đa 2000 file level.');
     if (selected.reduce((bytes,file) => bytes + file.size,0) > folderLimit) throw Error(sizeError(folderLimit));
     const order = new Intl.Collator('en',{numeric:true,sensitivity:'base'});
     selected.sort((a,b)=>order.compare(relative(a),relative(b)));
-    return importFiles(selected,mode,undefined,folderLimit);
+    const pack = await importFiles(selected,mode,undefined,folderLimit,onSource);
+    return {...pack, fromFolder:true};
   }
 
   function unity(level) {
@@ -615,5 +620,42 @@ const Offline = (() => {
       `"${field}": [${values.replace(/\s+/g,'')}]`);
   }
 
-  return {catalog,sources,artURL,shape,loadPreviewMasks,reloadPreviewMasks,previewShape,previewUnityShape,previewAlignment,contentKey,coverageMaskKey,validate,library,importFiles,importFolder,unity,unityAssetPaths,compact,compactPack,formatJson,proofRoute,attachProof};
+  function replaceSourceLevel(doc,index,replacement){
+    if(Array.isArray(doc)){doc[index]=replacement;return doc;}
+    if(doc.schema===schema||doc.content||doc.items)return replacement;
+    if(Array.isArray(doc.records)){
+      if(doc.records[index]?.level)doc.records[index].level=replacement;
+      else doc.records[index]=replacement;
+    }else if(Array.isArray(doc.levels))doc.levels[index]=replacement;
+    else doc.base.levels[index]=replacement;
+    return doc;
+  }
+
+  async function serializeFolderLevel(file,target,level){
+    let bytes=new Uint8Array(await file.arrayBuffer());
+    if(target.gzip)bytes=await readGzip(bytes,folderLimit,folderLimit);
+    const doc=JSON.parse(new TextDecoder().decode(bytes));
+    const original=extractLevels(doc)[target.index];
+    if(!original)throw Error('Không tìm thấy màn cần lưu trong file gốc.');
+    const replacement={...original};
+    let data;
+    if(target.format==='unity'){
+      data=unity(level);
+      if(data.bg!==original.bg)delete replacement.sourceBg;
+    }else if(target.format==='tool'){
+      data=compact(level);
+      for(const key of ['bgSet','itemSet','bgSize','bgPosX','rule','sourceGeometry','reference','proof'])delete replacement[key];
+    }else{
+      data=validate(level);
+      for(const key of ['sourceGeometry','reference','verifiedProof'])delete replacement[key];
+    }
+    Object.assign(replacement,data);
+    if(original.key!==undefined)replacement.key=original.key;
+    const payload=new Blob([formatJson(replaceSourceLevel(doc,target.index,replacement))+'\n'],
+      {type:'application/json'});
+    if(!target.gzip)return payload;
+    return new Response(payload.stream().pipeThrough(new CompressionStream('gzip'))).blob();
+  }
+
+  return {catalog,sources,artURL,shape,loadPreviewMasks,reloadPreviewMasks,previewShape,previewUnityShape,previewAlignment,contentKey,coverageMaskKey,validate,library,importFiles,importFolder,isLevelFolderFile,serializeFolderLevel,unity,unityAssetPaths,compact,compactPack,formatJson,proofRoute,attachProof};
 })();

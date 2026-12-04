@@ -4,8 +4,8 @@
 <body>
 <main class="shell">
  <aside class="sidebar assets">
-  <div class="section-heading"><h2>Catalog RoomSort</h2><small id="assetTotal">Đang nạp catalog…</small></div>
-  <div class="art-controls"><select id="artSource" aria-label="Bộ art hiển thị và tính che"><option value="original">Art gốc (9)</option><option value="new">Art mới (0)</option></select><button id="reloadArt" type="button" title="Nạp lại ảnh và dữ liệu viền từ bộ art đang chọn">Nạp lại ảnh</button></div>
+  <div class="section-heading catalog-heading"><h2>Catalog RoomSort</h2><small id="assetTotal">Đang nạp catalog…</small><button id="toggleTheme" type="button" aria-label="Giao diện tối" aria-pressed="false" title="Bật giao diện tối"><span aria-hidden="true">☾</span></button></div>
+  <div class="art-controls"><select id="artSource" aria-label="Bộ art hiển thị và tính che"><option value="original">Art gốc (9)</option><option value="new" selected>Art mới (0)</option></select><button id="reloadArt" type="button" title="Nạp lại ảnh và dữ liệu viền từ bộ art đang chọn">Nạp lại ảnh</button></div>
   <div class="tabs asset-tabs"><button class="active" id="itemsTab" aria-pressed="true">Đồ vật</button><button id="bgTab" aria-pressed="false">Ảnh nền</button><button id="unusedTab" aria-pressed="false" title="Ảnh vật phẩm không xuất hiện trong bộ GDD 137 level">Chưa dùng</button><button id="levelAssetsTab" aria-pressed="false">Asset theo level</button></div>
   <div class="filters">
    <div id="assetLevelFilters" class="asset-level-filters" hidden>
@@ -19,11 +19,11 @@
   <div id="resizeCatalog" class="sidebar-divider" role="separator" aria-label="Độ rộng catalog" aria-controls="assetList" aria-orientation="vertical" tabindex="0" title="Kéo để chỉnh độ rộng catalog"></div>
  </aside>
  <section class="work">
-  <div class="worktop"><div class="work-title"><div class="overline" id="editorMode">02 / XẾP LEVEL</div><input id="title" value="Màn mới" aria-label="Tên màn" maxlength="120"></div><div class="work-actions"><div class="edit-actions"><button id="checkSolvable" type="button" title="Tìm đường giải theo luật khay chờ đang chọn">Check solvable</button><button id="resumeStalled" type="button" class="warning" hidden>Chơi tiếp từ chỗ bot kẹt</button><button id="center" title="Căn nền vừa chiều cao canvas">Fit</button><button id="portrait" aria-pressed="false" title="Hiện khung màn hình dọc 9:16">9:16</button><button id="grid" class="active" aria-pressed="true">Lưới</button><button id="hitArea" aria-pressed="false" title="Hiện vùng chạm và khung ảnh của món được chọn hoặc đang trỏ">Viền chạm</button><button id="legacyHit" aria-pressed="false" title="Chơi thử với collider GDD gốc, ảnh hiển thị vẫn là ảnh vẽ lại" hidden>Collider gốc</button><button id="toggleBoxes" class="active" aria-pressed="true">Hiện hộp</button><button id="placeCenter" class="primary" hidden>+ Đặt ở tâm</button></div><button id="play" class="primary">▶ Playtest</button><div class="file-actions"><button id="new">Màn mới</button><button id="library">Nhập level</button><button id="openLevelFile" title="Mở file JSON của tool hoặc Unity">Mở JSON / Unity</button><button id="openLevelFolder" type="button" title="Nhập các file JSON của tool hoặc Unity trong thư mục">Mở thư mục level</button><button id="download">Xuất JSON…</button><button id="unity">Xuất Unity…</button></div></div></div>
-  <div class="batchbar" id="batchbar" hidden><select id="batchLevel" aria-label="Chọn màn trong bộ"></select><small id="batchSolveStatus" hidden></small><button id="savePack">Lưu cả bộ</button><button id="exportUnityPack" type="button" class="primary">Xuất bộ Unity…</button><button id="showReport">Báo cáo nhập</button></div>
+  <div class="worktop"><div class="work-title"><div class="overline" id="editorMode">02 / XẾP LEVEL</div><input id="title" value="Màn mới" aria-label="Tên màn" maxlength="120"></div><div class="work-actions"><div class="edit-actions"><button id="checkSolvable" type="button" title="Tìm đường giải theo luật khay chờ đang chọn">Check solvable</button><button id="resumeStalled" type="button" class="warning" hidden>Chơi tiếp từ chỗ bot kẹt</button><button id="center" title="Căn nền vừa chiều cao canvas">Fit</button><button id="portrait" aria-pressed="false" title="Hiện khung màn hình dọc 9:16">9:16</button><button id="boosterUI" type="button" aria-pressed="false" title="Hiện Booster UI của Unity trên khung chơi">Booster UI</button><button id="boosterBanner" type="button" aria-pressed="false" title="Mô phỏng BannerSafeArea trên điện thoại ở 420 DPI" hidden>Banner</button><button id="grid" class="active" aria-pressed="true">Lưới</button><button id="hitArea" aria-pressed="false" title="Hiện vùng chạm và khung ảnh của món được chọn hoặc đang trỏ">Viền chạm</button><button id="legacyHit" aria-pressed="false" title="Chơi thử với collider GDD gốc, ảnh hiển thị vẫn là ảnh vẽ lại" hidden>Collider gốc</button><button id="toggleBoxes" class="active" aria-pressed="true">Hiện hộp</button><button id="placeCenter" class="primary" hidden>+ Đặt ở tâm</button></div><button id="play" class="primary">▶ Playtest</button><div class="file-actions"><button id="new">Màn mới</button><button id="library">Nhập level</button><button id="openLevelFile" title="Mở file JSON của tool hoặc Unity">Mở JSON / Unity</button><button id="openLevelFolder" type="button" title="Nhập các file JSON của tool hoặc Unity trong thư mục">Mở thư mục level</button><button id="download">Xuất JSON…</button><button id="unity">Xuất Unity…</button></div></div></div>
+  <div class="batchbar" id="batchbar" hidden><select id="batchLevel" aria-label="Chọn màn trong bộ"></select><small id="batchSolveStatus" hidden></small><button id="overwriteLevel" class="primary" type="button" hidden>Lưu đè file gốc</button><button id="savePack">Lưu cả bộ</button><button id="exportUnityPack" type="button" class="primary">Xuất bộ Unity…</button><button id="showReport">Báo cáo nhập</button></div>
   <div id="variantPreviewBar" class="variant-preview" hidden>
    <div><strong id="variantPreviewTitle"></strong><div id="variantPreviewMetrics"></div></div>
-   <div class="inline flex-wrap"><button id="variantEdit" aria-pressed="false">Edit mode</button><button id="variantCompare" aria-pressed="false">Xem màn gốc</button><div id="coverageBoardModes" class="inline flex-wrap" role="group" aria-label="Bản xem trên màn chơi" hidden><button type="button" data-board-mode="original" aria-pressed="false">Màn gốc</button><button type="button" data-board-mode="new-art" aria-pressed="false">Art mới</button><button type="button" data-board-mode="draft" aria-pressed="true">Nháp sau chỉnh</button></div><button id="coverageRemaining" hidden>So che và đường giải</button><button id="variantDiscard" class="warning">Xóa bản này</button><button id="variantSave" class="primary">Áp dụng vào màn</button><button id="variantApplySlot" class="primary" hidden>Áp dụng vào màn</button></div>
+   <div class="inline flex-wrap"><button id="variantEdit" aria-pressed="false">Edit mode</button><button id="variantCompare" aria-pressed="false">Xem màn gốc</button><div id="coverageBoardModes" class="inline flex-wrap" role="group" aria-label="Bản xem trên màn chơi" hidden><button type="button" data-board-mode="original" aria-pressed="false">Màn gốc</button><button type="button" data-board-mode="new-art" aria-pressed="false">Art mới</button><button type="button" data-board-mode="draft" aria-pressed="true">Nháp sau chỉnh</button></div><button id="coverageRemaining" hidden>So che và đường giải</button><button id="variantDiscard" class="warning">Xóa bản này</button><button id="variantSave" class="primary">Áp dụng vào bản nháp</button><button id="variantApplySlot" class="primary" hidden>Áp dụng vào bản nháp</button></div>
   </div>
   <div class="playbar" id="playbar" hidden><div class="test-controls" id="playControls"><button id="runBot">Chạy bot</button><button id="stepBot" hidden title="Ctrl+Z để hoàn tác một bước bot">Bước bot</button><button id="autoStepBot" type="button" aria-pressed="false">Tự chạy bot</button><button id="restart">Chơi lại</button><button id="editPlay">Chỉnh sửa</button><button id="exitPlay">Về xếp đồ</button></div><div class="test-controls" id="playEditControls" hidden><button id="retestLevel" class="primary">Tiếp tục Playtest</button><button id="exitPlayEdit">Về xếp đồ</button></div><div class="test-controls"><button id="hintToggle" class="active" aria-pressed="true">Hint: Bật</button></div></div>
   <div id="viewport" class="viewport">
@@ -35,7 +35,7 @@
    </div>
    <div class="coordinate" id="coord">X 0 · Y 0</div><div id="modeTip" class="mode-tip" hidden></div><div id="finish" class="finish" hidden></div>
   </div>
-  <footer class="workfoot"><span id="notice" role="status">Đang mở tool…</span><span id="solveStatus" role="status" hidden></span><span id="boxBalance" aria-live="polite" hidden></span><span id="zoomText">100%</span><button id="editHelp" title="Phím tắt và thao tác canvas">Phím tắt</button></footer>
+  <footer class="workfoot"><span id="notice" role="status">Đang mở tool…</span><div id="solveReadout" class="solve-readout" hidden><span id="solveStatus" role="status"></span><button id="openLevelProgress" type="button" aria-haspopup="dialog" aria-controls="levelProgressDialog" aria-label="Xem Level Progress" aria-describedby="solveStatus" title="Xem Level Progress" hidden></button></div><span id="boxBalance" aria-live="polite" hidden></span><span id="zoomText">100%</span><button id="editHelp" title="Phím tắt và thao tác canvas">Phím tắt</button></footer>
  </section>
  <aside class="sidebar inspect" id="inspector">
   <div id="resizeInspector" class="sidebar-divider" role="separator" aria-label="Độ rộng bảng cấu hình" aria-controls="inspector" aria-orientation="vertical" tabindex="0" title="Kéo để chỉnh độ rộng bảng cấu hình"></div>
@@ -43,6 +43,7 @@
   <div class="tabs"><button id="layerTab" class="active" aria-controls="layerPanel" aria-pressed="true">Lớp đồ</button><button id="boxTab" aria-controls="boxPanel" aria-pressed="false">Hộp & luật</button><button id="generateTab" aria-controls="generatePanel" aria-pressed="false">Sinh level</button><button id="jsonTab" aria-controls="jsonPanel" aria-pressed="false">JSON</button></div>
   <div id="layerPanel" class="panel">
    <button id="coverageAudit" class="wide primary" type="button">Kiểm tra đồ bị che sau khi thay ảnh</button>
+   <button id="compareCoverRules" class="wide" type="button">So luật che Unity và RoomSort</button>
    <div class="empty" id="selectionEmpty">Quét theo tâm món. Alt+bấm để chọn đồ ở lớp dưới.</div>
    <fieldset id="itemFields" hidden><legend id="itemTitle"></legend>
     <div class="fields"><label>X<input id="x" type="number" step="1"></label><label>Y<input id="y" type="number" step="1"></label><label>Góc °<input id="angle" type="number" step="1"></label><label>Scale X<input id="scaleX" type="number" step="0.05"></label><label>Scale Y<input id="scaleY" type="number" step="0.05"></label><label>Nhóm nhận<select id="itemGroup"></select></label></div>
@@ -121,8 +122,25 @@
  <div class="dialog-content"><section class="import-section"><h3>Bộ level trong GDD</h3><div class="inline flex-wrap"><button id="allGdd" class="primary">GDD gốc · 137 màn</button><button id="allGddUpdated">GDD cập nhật · 137 màn</button><button id="allGddRedraw">GDD ảnh vẽ lại · 10 màn</button></div></section>
  <button id="resumeDraft" hidden>Mở bản nháp</button>
  <section class="import-section"><h3>Level tham chiếu</h3><div class="inline flex-wrap"><button id="allHappy">Happy Tidy Room (Lumos)</button><button id="allTidy">Tidy Room Circle</button><button id="allRoom">Amochioom (Room Sort)</button><button id="allRoomNew">RoomSort New · 160 màn</button></div></section>
- <section class="import-section"><h3>File từ game clone</h3><p>JSON, JSON.GZ hoặc ZIP chứa nhiều level. Nhập xong có thể chọn từng màn để sửa và chơi thử.</p><label class="stack">Định dạng nguồn<select id="source"><option value="auto">Tự nhận dạng</option><option value="room">RoomSort · nền gốc</option><option value="tidy">Tidy Room · nền Tidy</option><option value="happy">Happy Tidy Room</option></select></label><div id="drop" class="drop"><span>Thả file vào đây</span><div class="inline"><button id="chooseFiles" type="button">Chọn file</button><label class="button" for="folder">Chọn thư mục</label></div><input id="files" type="file" multiple accept=".json,.gz,.zip" hidden><input id="folder" type="file" webkitdirectory multiple hidden></div></section>
+ <section class="import-section"><h3>File từ game clone</h3><p>JSON, JSON.GZ hoặc ZIP chứa nhiều level. Nhập xong có thể chọn từng màn để sửa và chơi thử.</p><label class="stack">Định dạng nguồn<select id="source"><option value="auto">Tự nhận dạng</option><option value="room">RoomSort · nền gốc</option><option value="tidy">Tidy Room · nền Tidy</option><option value="happy">Happy Tidy Room</option></select></label><div id="drop" class="drop"><span>Thả file vào đây</span><div class="inline"><button id="chooseFiles" type="button">Chọn file</button><button id="chooseLevelFolder" type="button">Chọn thư mục</button></div><input id="files" type="file" multiple accept=".json,.gz,.zip" hidden><input id="folder" type="file" webkitdirectory multiple hidden></div></section>
  <p id="importStatus" role="status"></p></div>
+</dialog>
+<dialog id="levelProgressDialog" aria-labelledby="levelProgressTitle">
+ <div class="dialog-head"><h2 id="levelProgressTitle">Level Progress</h2><button type="button" id="closeLevelProgress" data-close="levelProgressDialog" aria-label="Đóng" autofocus>✕</button></div>
+ <div class="dialog-content">
+  <div class="level-progress-tools">
+   <p id="levelProgressSummary" class="level-progress-summary"></p>
+   <button id="repairLevelQueues" class="primary" type="button" title="Thử đổi thứ tự hộp cho các màn chưa tìm thấy đường giải">Sửa nhanh</button>
+   <button id="stopQueueRepair" type="button" hidden>Dừng</button>
+   <p id="queueRepairStatus" role="status" hidden></p>
+  </div>
+  <div class="level-progress-scroll">
+   <table class="level-progress-table" aria-label="Độ khó và khay đỉnh của bộ level">
+    <thead><tr><th scope="col">STT</th><th scope="col">Level</th><th scope="col">Độ khó</th><th scope="col">Khay đỉnh</th><th scope="col">Kiểm tra</th></tr></thead>
+    <tbody id="levelProgressRows"></tbody>
+   </table>
+  </div>
+ </div>
 </dialog>
 <dialog id="reportDialog"><div class="dialog-head"><div><div class="overline">KẾT QUẢ</div><h2>Báo cáo chuyển level</h2></div><button data-close="reportDialog" aria-label="Đóng">✕</button></div><div class="dialog-content"><p id="reportSummary"></p><div id="reportRows"></div><button id="downloadReport">Tải báo cáo JSON</button></div></dialog>
 <dialog id="unityPackDialog" aria-labelledby="unityPackTitle">
@@ -185,6 +203,26 @@
   <div id="coverageRows"></div>
  </div>
 </dialog>
+<dialog id="coverRulesDialog" aria-labelledby="coverRulesTitle">
+ <div class="dialog-head"><h2 id="coverRulesTitle">So luật che Unity và RoomSort</h2><button data-close="coverRulesDialog" aria-label="Đóng">✕</button></div>
+ <div class="dialog-content">
+  <p id="coverRulesContext" class="generator-help"></p>
+  <p id="coverRulesStatus" role="status"></p>
+  <label class="inline"><input id="coverRulesAll" type="checkbox"> Hiện cả các món có khung ảnh chồng nhau</label>
+  <div id="coverRulesList" class="coverage-table-scroll" hidden><table class="coverage-table">
+   <thead><tr><th scope="col">Vật phẩm</th><th scope="col">Unity</th><th scope="col">RoomSort</th></tr></thead>
+   <tbody id="coverRulesRows"></tbody>
+  </table></div>
+  <section id="coverRulesDetail" class="coverage-comparison" hidden>
+   <div class="coverage-pair-head"><h3 id="coverRulesItem"></h3><button id="coverRulesLocate" type="button">Tới món trên canvas</button></div>
+   <div class="coverage-panes">
+    <figure><figcaption><div><strong>Unity</strong><b id="coverRulesUnityState"></b></div><span id="coverRulesUnityNote"></span></figcaption><canvas id="coverRulesUnity" width="420" height="210" aria-label="Món theo luật Unity"></canvas></figure>
+    <figure><figcaption><div><strong>RoomSort</strong><b id="coverRulesRoomState"></b></div><span id="coverRulesRoomNote"></span></figcaption><canvas id="coverRulesRoom" width="420" height="210" aria-label="Món theo luật RoomSort"></canvas></figure>
+   </div>
+   <p class="generator-help">Viền xanh khoanh món đang xem. Chấm xanh đánh dấu điểm có thể bấm. Màu cam là các điểm trùng của Unity hoặc diện tích ảnh bị che của RoomSort.</p>
+  </section>
+ </div>
+</dialog>
 <dialog id="variantDialog"><div class="dialog-head"><h2>Chỉnh sửa tự động</h2><button id="closeVariants" data-close="variantDialog" aria-label="Đóng">✕</button></div>
  <div class="dialog-content">
   <p class="generator-help">Tráo đồ có kích thước ngang và dọc chênh tối đa 15%. Khi chỉ đổi thứ tự hộp, tăng hoặc giảm độ khó cần làm đỉnh khay của đường thắng đổi ít nhất 1 ô.</p>
@@ -224,7 +262,9 @@
 <script defer src="./unity-pack.js"></script>
 <script defer src="./generator.js"></script>
 <script defer src="./bot.js"></script>
+<script defer src="./solvability.js"></script>
 <script defer src="./variant.js"></script>
 <script defer src="./coverage-audit.js"></script>
+<script defer src="./booster-hud.js"></script>
 <script defer src="./app.js"></script>
 </body></html>

@@ -256,7 +256,8 @@ const TidyBot = (() => {
     run({policy = 'branch', seed = 1, state = this.initial} = {}) {
       const random = randomGenerator(seed);
       const path = [];
-      let tight = 0;
+      let tight = 0, trayLoad = 0, holding = 0, crowded = 0;
+      let holdingRun = 0, crowdedRun = 0, crowdedTurns = 0;
       for(let legal=this.choices(state);legal;legal=this.choices(state)){
         let uid;
         if(policy==='casual')uid=this.casualMove(state,legal,random);
@@ -267,9 +268,18 @@ const TidyBot = (() => {
         }
         path.push(uid);
         state = this.tap(state, uid);
-        tight += state.tray.length >= this.capacity - 1;
+        const occupied = state.tray.length;
+        tight += occupied >= this.capacity - 1;
+        trayLoad += occupied;
+        holding = occupied > 0 ? holding + 1 : 0;
+        const nearFull = occupied >= this.capacity - 2;
+        crowded = nearFull ? crowded + 1 : 0;
+        crowdedTurns += Number(nearFull);
+        holdingRun = Math.max(holdingRun, holding);
+        crowdedRun = Math.max(crowdedRun, crowded);
       }
       return {won: this.won(state), picked: state.picked, peak: state.peak, waits: state.waits, tight, path,
+        trayLoad, holdingRun, crowdedRun, crowdedTurns,
         stall: this.won(state) ? null : {picked: state.picked, tray: state.tray.length,
           boxes: state.boxes.flatMap(([index, count]) => index < 0 ? [] : [{index, left: this.orders[index].count - count}])}};
     }
@@ -341,14 +351,15 @@ const TidyBot = (() => {
     }
 
     // Exhaust a tray limit when possible. A search stopped by its budget proves nothing.
-    *searchPeak(maxPeak, maxNodes) {
+    *searchPeak(maxPeak, maxNodes, maxWaits=Infinity) {
       const initial = this.initial;
+      if(initial.peak>maxPeak||initial.waits>maxWaits)return {exhausted:true};
       if (!this.canCloseWithin(initial, maxPeak)) return {exhausted: true};
       const movesFor = state => {
         const seenGroups = new Set(), wanted = this.wanted(state);
         return this.rank(state, null, true).filter(({uid}) => {
           const bit = this.bit[uid], group = this.groups[uid];
-          if (state.tray.length === maxPeak && !(bit & wanted)) return false;
+          if (!(bit & wanted)&&(state.tray.length === maxPeak||state.waits === maxWaits)) return false;
           if (this.below[uid].some(lower => this.bit[lower] & state.remaining)) return true;
           // An exposed item covering nothing can trade places with any such item in its group.
           if (seenGroups.has(group)) return false;
@@ -357,7 +368,7 @@ const TidyBot = (() => {
         });
       };
       const states = [{state: initial, moves: movesFor(initial), next: 0}];
-      const path = [], visited = new Set();
+      const path = [], visited = new Map();
       let nodes = 0;
       while (states.length) {
         const frame = states.at(-1);
@@ -370,11 +381,11 @@ const TidyBot = (() => {
         if (nodes % 128 === 0) yield;
         const {uid} = frame.moves[frame.next++];
         const state = this.tap(frame.state, uid);
-        if (state.peak > maxPeak) continue;
+        if (state.peak > maxPeak||state.waits>maxWaits) continue;
         if (this.won(state)) return {path: [...path, uid]};
         const key = `${state.remaining},${state.next},${state.boxes},${state.tray}`;
-        if (visited.has(key)) continue;
-        visited.add(key);
+        if (state.waits >= (visited.get(key)??Infinity)) continue;
+        visited.set(key,state.waits);
         if (state.tray.length >= maxPeak - 1 && !this.canCloseWithin(state, maxPeak)) continue;
         const moves = movesFor(state);
         if (!moves.length) continue;

@@ -98,37 +98,16 @@ const TidyGenerator = (() => {
     return game.state === 'win' ? {points, peak:game.peak, waits} : null;
   }
 
-  const solvePolicies=['visible','chain','branch'];
-  const solveTrials=solvePolicies.flatMap(policy=>[41,42,43,44].map(seed=>({policy,seed})));
-
-  function betterProof(candidate,best){
-    return !!candidate&&(!best||candidate.peak<best.peak||candidate.peak===best.peak&&candidate.waits<best.waits);
-  }
-
-  function bestRoute(board,route,selected=null,preferPath){
-    if(!route?.path)return selected;
-    if(!preferPath&&selected?.proof.peak===board.peak&&selected.proof.waits===0)return selected;
-    const proof=verifyPlaytestRoute(board.copy(),route.path);
-    const tied=proof&&selected&&proof.peak===selected.proof.peak&&proof.waits===selected.proof.waits;
-    return betterProof(proof,selected?.proof)||tied&&preferPath?.(route.path,selected.route.path)?{route,proof}:selected;
-  }
-
-  async function searchWinningRoute(board,model,isCurrent,deadline=performance.now()+8_000){
-    const search=model.searchRoute({width:24,fanOut:8});
-    let step=search.next(),lastFrame=performance.now();
-    while(!step.done&&performance.now()<deadline){
-      if(performance.now()-lastFrame>=24){
-        await new Promise(resolve=>requestAnimationFrame(resolve));
-        if(!isCurrent())return null;
-        lastFrame=performance.now();
-      }
-      step=search.next();
-    }
-    return step.done&&isCurrent()?bestRoute(board,step.value):null;
-  }
-
   const boxTiers=['easy','medium','hard'];
   const peakTier=peak=>peak<2?0:peak<4?1:2;
+  async function checkBoxRoute(level,masks,entry,coverCache){
+    const board=new Playtest({...level,boxes:entry.boxes},masks);
+    board.cache=coverCache;
+    const {selected}=await TidySolvable.analyze(board,()=>true,{checkedPath:entry.order,checkpoint:false});
+    if(!selected)return null;
+    const {route,proof}=selected;
+    return {...entry,...proof,order:route.path,difficulty:boxTiers[peakTier(proof.peak)]};
+  }
   function compareDifficulty(a,b,target){
     const distance=entry=>Math.abs(peakTier(entry.peak)-target);
     return distance(a)-distance(b) || (target===0?a.peak-b.peak:b.peak-a.peak) ||
@@ -186,14 +165,20 @@ const TidyGenerator = (() => {
       if(index%4===3)await nextFrame();
     }
     proven.sort((a,b)=>compareDifficulty(a,b,target));
+    let closest=null,extra=3;
     for(const entry of proven){
-      const proof=verifyRoute(level,masks,entry.boxes,entry.order,board.cache);
-      if(proof)return {...entry,...proof,difficulty:boxTiers[peakTier(proof.peak)]};
+      if(!verifyRoute(level,masks,entry.boxes,entry.order,board.cache))continue;
+      const result=await checkBoxRoute(level,masks,entry,board.cache);
+      if(!result)continue;
+      if(peakTier(result.peak)===target)return result;
+      if(!closest||compareDifficulty(result,closest,target)<0)closest=result;
+      if(--extra===0)break;
     }
+    if(closest)return closest;
     // Fall back to the original proven route when a sampled route has no clickable point.
     for(const entry of candidates){
       const proof=verifyRoute(level,masks,entry.boxes,entry.order,board.cache);
-      if(proof)return {...entry,...proof,difficulty:boxTiers[peakTier(proof.peak)]};
+      if(proof)return checkBoxRoute(level,masks,entry,board.cache);
     }
     return null;
   }
@@ -228,7 +213,7 @@ const TidyGenerator = (() => {
     for (const {boxes, order, small} of candidates) {
       if (!check({...level, boxes}).ok) continue;
       const proof = verifyRoute(level, masks, boxes, order, board.cache);
-      if (proof) return {boxes, small, order, ...proof,difficulty:boxTiers[peakTier(proof.peak)]};
+      if (proof) return checkBoxRoute(level,masks,{boxes,small,order},board.cache);
     }
     throw Error('Chưa tìm được hàng đợi có đường thắng cho bố cục này.');
   }
@@ -539,5 +524,5 @@ const TidyGenerator = (() => {
   }
 
   return {boxesFromLayout, polygonValid, scatter, learnLayout, synthesize, toWorld, edgeFrame, edgePose,
-    verifyRoute, verifyPlaytestRoute, solvePolicies, solveTrials, betterProof, bestRoute, searchWinningRoute};
+    verifyRoute, verifyPlaytestRoute};
 })();

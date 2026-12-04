@@ -108,6 +108,36 @@ const TidyCoverage = (() => {
     return {index,before,after,added,removed,issues};
   }
 
+  function compareRules(unity,room){
+    const result=(board,index)=>{
+      const blocked=board.covered(index);
+      const point=blocked?null:board.pointFor(index);
+      const clickable=!!point&&board.itemAt(...point)===index;
+      return {state:blocked?'blocked':clickable?'clickable':'no-point',point:clickable?point:null};
+    };
+    return unity.items.flatMap((item,index)=>{
+      const sourceOverlaps=new Set(room.source?room.coverData(index).covers.map(({j})=>j):[]);
+      const upper=unity.geom.slice(index+1).flatMap((shape,offset)=>
+        sourceOverlaps.has(index+1+offset)||boundsOverlap(unity.geom[index],shape)?[index+1+offset]:[]);
+      if(!upper.length)return [];
+      return [{index,item,upper,unity:result(unity,index),roomsort:result(room,index)}];
+    });
+  }
+
+  function sourceCoverRatio(board,index){
+    const {all,covers,pairs}=board.coverData(index);
+    if(!covers.length)return 0;
+    if(covers.length===1)return covers[0].ratio;
+    if(covers.length===2){
+      const ids=new Set(covers.map(({j})=>j));
+      const pair=pairs.find(({a,b})=>ids.has(a)&&ids.has(b));
+      return Math.max(...covers.map(({ratio})=>ratio),pair?.ratio??0);
+    }
+    const union=new Uint32Array(Math.ceil(all/32));
+    for(const {bits} of covers)for(let i=0;i<bits.length;i++)union[i]|=bits[i];
+    return union.reduce((sum,bits)=>sum+bitCount(bits),0)/Math.max(1,all);
+  }
+
   function compare(original,current,masks,afterMasks=masks,rule=getCoverageRule()){
     const before=new RoomCoverage(original,masks,rule),after=new RoomCoverage(current,afterMasks,rule);
     if(before.items.length===after.items.length&&before.items.every((item,i)=>item.uid===after.items[i].uid))
@@ -364,5 +394,5 @@ const TidyCoverage = (() => {
     return result();
   }
 
-  return {compare,repair};
+  return {compare,compareRules,sourceCoverRatio,repair};
 })();
