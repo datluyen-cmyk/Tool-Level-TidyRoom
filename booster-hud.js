@@ -87,7 +87,6 @@
       sprite(context,'ingame_button_booster.png',rect(x-81,y-81,162,162),redraw);
       context.fillStyle='#fff';
       if(locked){
-        context.fillStyle='rgba(64,41,31,.95)';context.fillRect(x-97,y+66,194,64);
         sprite(context,'ingame_icon_locked_booster.png',rect(x-28,y-43,66,76),redraw);
         context.font='45px "Booster Rubik", sans-serif';
         context.fillStyle='#7e6242';context.fillText('Lv.'+unlock,x+2,y+73.5);
