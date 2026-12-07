@@ -53,6 +53,9 @@ let hintEnabled=true,hintTimer=null,hintItem=null,boxHint=null;
 let boxPreviewLevel=null,selectedBox=null;
 let view={zoom:1,dx:0,dy:0}, dims={w:0,h:0,s:1,cx:0,cy:0},savedTimer,frame=0,busyImport=false;
 const images=new Map(),catalogMasks=new Map();
+const liveArtDirectoryKey='live-art-directory';
+let liveArt=null,liveArtJob=null,liveArtPermissionLost=false;
+let savedArtDirectory=null;
 const artMasks={original:new Map(),new:new Map()};
 const pendingArtMasks=new WeakMap();
 let masks=artMasks.new;
@@ -96,7 +99,9 @@ async function loadArtMask(key,mode){
   const pending=pendingArtMasks.get(bank);
   if(pending.has(key))return pending.get(key);
   if(bank.has(key))return bank.get(key);
-  const base=catalogMask(key),preview=Offline.previewShape(key,mode);
+  const base=catalogMask(key),live=liveArt?.mask(key,mode);
+  if(live){const shape={...base,...live.shape};bank.set(key,shape);return shape;}
+  const preview=Offline.previewShape(key,mode);
   const silhouette=preview??base;
   const interim={...base,...silhouette,unityPixels:UnityCoverage.forSprite(undefined,silhouette)};
   bank.set(key,interim);
@@ -108,6 +113,79 @@ async function loadArtMask(key,mode){
   }).catch(()=>interim).finally(()=>pending.delete(key));
   pending.set(key,load);
   return load;
+}
+async function scanLiveArt(docs,mode,force=false){
+  while(liveArtJob)await liveArtJob.catch(()=>{});
+  const source=liveArt;
+  if(!source)return null;
+  const job=source.scan(docs,mode,force);
+  liveArtJob=job;
+  try{
+    const result=await job;
+    return source===liveArt?result:null;
+  }finally{if(liveArtJob===job)liveArtJob=null;}
+}
+function liveArtDocs(){
+  const docs=batch?[...batch.levels]:[];
+  if(level&&!docs.includes(level))docs.push(level);
+  return docs;
+}
+function applyLiveArt(result,mode,force=false){
+  result?.apply();
+  if(force||result?.alphaChanged)artMasks[mode]=new Map();
+  if(!force&&!result?.alphaChanged&&!result?.filesChanged)return false;
+  artRevision=Math.max(Date.now(),artRevision+1);
+  images.clear();layerView=null;solveFeedback=null;botStall=null;listedBatch=null;
+  return true;
+}
+function refreshArtButton(){
+  $('reloadArt').title=liveArt&&!liveArtPermissionLost?'Đang theo dõi thư mục Art. Bấm để quét lại ngay.':
+    'Chọn thư mục Art để tự phát hiện sprite thay đổi và chấm lại level';
+}
+async function connectLiveArt(){
+  const directory=await window.showDirectoryPicker({id:'tidy-live-art',mode:'read',
+    ...(savedArtDirectory&&{startIn:savedArtDirectory})});
+  const root=await TidyLiveArt.open(directory);
+  savedArtDirectory=root;
+  liveArt=TidyLiveArt.create(root);
+  artMasks.original=new Map();artMasks.new=new Map();
+  liveArtPermissionLost=false;
+  refreshArtButton();
+  try{
+    const db=await openStore;
+    db.transaction('draft','readwrite').objectStore('draft').put(root,liveArtDirectoryKey);
+  }catch{}
+}
+function liveArtReadError(error){
+  if(error.name==='NotAllowedError'||error.name==='SecurityError'){
+    liveArtPermissionLost=true;
+    refreshArtButton();
+    return 'Quyền đọc thư mục Art đã bị chặn. Bấm Nạp lại ảnh để cấp quyền đọc lại.';
+  }
+  return 'Không đọc được bộ art đang theo dõi. '+error.message;
+}
+async function preflightLiveArt(docs,mode=previewArtChoice){
+  if(liveArtPermissionLost)return 'Bấm Nạp lại ảnh để tiếp tục theo dõi thay đổi trong thư mục Art.';
+  if(!liveArt)return;
+  try{applyLiveArt(await scanLiveArt(docs,mode),mode);}
+  catch(error){return liveArtReadError(error);}
+}
+async function watchLiveArt(){
+  const canRefresh=()=>liveArt&&!liveArtPermissionLost&&!document.hidden&&!game&&!playingLoad&&!drag&&!busyImport&&
+    !generationBusy&&!variantJob&&!variantPreview&&!queueRepairJob&&!$('coverageDialog').open&&!$('coverRulesDialog').open;
+  if(!canRefresh()||liveArtJob)return;
+  const target=level,pack=batch,mode=previewArtChoice;
+  try{
+    const result=await scanLiveArt(liveArtDocs(),mode);
+    if(!canRefresh()||level!==target||batch!==pack||previewArtChoice!==mode)return;
+    if(!applyLiveArt(result,mode))return;
+    render();drawPalette();
+    if(batch&&batchScan?.pack===batch)startBatchScan();
+    if(level.items.length)queueSolvabilityCheck();
+    say(result.alphaChanged?'Viền sprite đã đổi. Đang chấm lại các màn dùng sprite đó.':'Đã cập nhật ảnh vừa thay.');
+  }catch(error){
+    say(liveArtReadError(error));
+  }
 }
 function warmMasks(){
   activateArtMasks();
@@ -372,7 +450,10 @@ function batchSolveKey(doc){
   const geometry=rule==='roomsort'&&TidyGame.sourceGeometry(doc);
   let artwork=null;
   if(!geometry)artwork=[...new Set(doc.items.map(item=>item.asset))].sort()
-    .map(asset=>Offline.coverageMaskKey(asset,art,rule));
+    .map(asset=>{
+      const live=liveArt?.mask(asset,art);
+      return live?(rule==='unity'?live.unityKey:live.tapKey):Offline.coverageMaskKey(asset,art,rule);
+    });
   else if(batch?.fromFolder){
     if(!sourceGeometryCheckKeys.has(geometry))
       sourceGeometryCheckKeys.set(geometry,Offline.contentKey(JSON.stringify(geometry)));
@@ -2920,10 +3001,11 @@ async function importPack(job,status=$('importStatus'),targets={}){
       const first=p.rejected.slice(0,3).map(x=>`${x.file}: ${x.error}`).join('\n');status.textContent=`Không nhập được màn nào.\n${first}`;
       if(p.rejected.length){const b=btn('Tải báo cáo lỗi',()=>download('import-report.json',p));status.append(document.createElement('br'),b);}return;
     }
+    const artWarning=await preflightLiveArt(p.levels);
     batch=p;batchFileTargets=Array.isArray(targets)?targets:[targets];$('batchLevel').replaceChildren();openLevel(clone(p.levels[0]),0);drawPalette();$('loadDialog').close();
     startBatchScan();
     status.hidden=status===$('jsonImportStatus');
-    say(`Đã nhập ${p.levels.length} màn${p.rejected.length?` · ${p.rejected.length} lỗi` : ''}. Chọn màn ở hàng phía trên.`);
+    say(`Đã nhập ${p.levels.length} màn${p.rejected.length?` · ${p.rejected.length} lỗi` : ''}. ${artWarning??'Chọn màn ở hàng phía trên.'}`);
     if(p.rejected.length)openReport();
   }catch(e){status.textContent=e.message;}finally{
     busyImport=false;renderSolveControls();renderFileButtons();
@@ -3011,12 +3093,12 @@ function coverageItemLabel(it,layers){
 const coverageMembers=key=>key.split(',').map(Number);
 function coverageArtMasks(doc,mode){
   const assets=new Set(doc.items.map(item=>item.asset));
-  return new Map([...assets].map(asset=>[asset,Offline.previewShape(asset,mode)??catalogMask(asset)]));
+  return new Map([...assets].map(asset=>[asset,liveArt?.mask(asset,mode)?.shape??Offline.previewShape(asset,mode)??catalogMask(asset)]));
 }
 async function coveragePngMasks(docs,mode){
   const assets=new Set(docs.flatMap(doc=>doc.items.map(item=>item.asset)));
   return new Map(await Promise.all([...assets].map(async asset=>{
-    const base=catalogMask(asset),png=await Offline.previewUnityShape(asset,mode);
+    const base=catalogMask(asset),png=liveArt?.mask(asset,mode)?.shape??await Offline.previewUnityShape(asset,mode);
     const mask=png?{...base,...png,artAlpha:true}:{...base,unityPixels:UnityCoverage.forSprite(undefined,base)};
     return [asset,mask];
   })));
@@ -4097,7 +4179,10 @@ function bindSidebarResize(id,property,direction,min,max){
   };
 }
 function bind(){
-  document.addEventListener('visibilitychange',rescheduleBatchScan);
+  document.addEventListener('visibilitychange',()=>{rescheduleBatchScan();void watchLiveArt();});
+  window.addEventListener('focus',watchLiveArt);
+  setInterval(watchLiveArt,12_000);
+  refreshArtButton();
   $('toggleTheme').onclick=()=>{
     const dark=document.documentElement.dataset.theme!=='dark';
     setEditorTheme(dark);
@@ -4118,10 +4203,23 @@ function bind(){
     renderSolveControls();
     if(previous){clearBotReplay();clearPlayMotion();renderBotControls();}
     try{
-      if(reload){
+      let notice='Đã đổi ảnh và viền tính che theo bộ art đang chọn.';
+      let artWarning='';
+      if(reload&&(!liveArt||liveArtPermissionLost)&&window.showDirectoryPicker){
+        try{await connectLiveArt();}
+        catch(error){if(error.name!=='AbortError')artWarning=liveArtReadError(error);}
+      }
+      if(liveArt&&!liveArtPermissionLost){
+        const result=await scanLiveArt(liveArtDocs(),source,reload);
+        applyLiveArt(result,source,reload);
+        if(reload)notice=result?.alphaChanged?'Viền sprite đã đổi. Đang chấm lại các màn dùng sprite đó.':
+          'Đã đọc PNG trong thư mục Art. Tool đang theo dõi thay đổi của sprite.';
+      }else if(reload){
         await Offline.reloadPreviewMasks();
-        for(const bank of Object.values(artMasks)){bank.clear();pendingArtMasks.delete(bank);}
-        artRevision=Date.now();images.clear();
+        liveArt=null;
+        artMasks.original=new Map();artMasks.new=new Map();
+        applyLiveArt(null,source,true);
+        notice='Đã nạp dữ liệu viền đóng gói. '+(artWarning||'Chưa có quyền đọc trực tiếp các PNG trên đĩa.');
       }
       botStall=null;solveFeedback=null;listedBatch=null;
       await warmMasks();
@@ -4130,8 +4228,8 @@ function bind(){
         if(previous.moves)next.continueFrom(previous);
         game=next;flash=null;playHover=null;resetHint();
       }
-      say(reload?'Đã nạp lại ảnh và dữ liệu alpha của bộ đang chọn.':'Đã đổi ảnh và viền tính che theo bộ art đang chọn.');
-    }catch(error){say(error.message);}
+      say(notice);
+    }catch(error){if(error.name!=='AbortError')say(liveArtReadError(error));}
     finally{
       playingLoad=false;render();drawPalette();
       if(batchScan?.pack===batch&&batchScan.config!==batchScanConfig())startBatchScan();
@@ -4391,6 +4489,8 @@ function bind(){
       const [draft,checks]=await Promise.all([readDraft('current'),readDraft(batchCheckStoreKey).catch(()=>null)]);
       if(!draft?.level||!canEdit()||busyImport)return;
       Offline.validate(draft.level);
+      const artWarning=await preflightLiveArt([draft.level,...(draft.batch?.levels??[])]);
+      if(!$('loadDialog').open||!canEdit()||busyImport)return;
       batch=draft.batch;batchFileTargets=draft.batchFileTargets??[];
       openLevel(draft.level,draft.batchPos,draft.fileTargets);drawPalette();
       $('loadDialog').close();
@@ -4398,7 +4498,7 @@ function bind(){
         startBatchScan(checks);
         void restoreFolderRevisions(batch,batchFileTargets);
       }else if(level.items.length)queueSolvabilityCheck();
-      say('Đã mở bản nháp.');
+      say(artWarning?'Đã mở bản nháp. '+artWarning:'Đã mở bản nháp.');
     }catch(error){$('importStatus').textContent=error.message;}
   };
   $('allRoom').onclick=()=>source('roomsort');$('allHappy').onclick=()=>source('happy');
@@ -4753,8 +4853,16 @@ async function initialize(){
   const existingGroups=new Set(catalog.items.filter(a=>a.family!=='roomsort-new').map(a=>a.group));
   standardGroups=[...groupNames.keys()].filter(id=>!roomNewGroups.has(id)||existingGroups.has(id));
   $('allRoom').disabled=!Offline.sources.roomsort.length;$('allHappy').disabled=!Offline.sources.happy.length;
-  const storedTemplates=await readDraft('templates').catch(()=>null);
+  const [storedTemplates,artDirectory]=await Promise.all([
+    readDraft('templates').catch(()=>null),readDraft(liveArtDirectoryKey).catch(()=>null),
+  ]);
   if(storedTemplates)templates=storedTemplates;
+  savedArtDirectory=artDirectory;
+  try{
+    if(await artDirectory?.queryPermission({mode:'read'})==='granted')
+      liveArt=TidyLiveArt.create(artDirectory);
+    else liveArtPermissionLost=!!artDirectory;
+  }catch{liveArtPermissionLost=!!artDirectory;}
   openLevel(newLevel(),-1,{},false);
   say('Kéo đồ từ catalog RoomSort vào phòng. Chuột phải để kéo nền · lăn để zoom.');
   bind();

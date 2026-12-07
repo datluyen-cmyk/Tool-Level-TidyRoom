@@ -1759,8 +1759,8 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     assert.match(await page.locator('#coverageImpactStatus').innerText(),/Đang hiện 0\/1 món/);
     assert.equal(await page.locator('#coverageRows .coverage-row').count(),0);
     await page.locator('#coverageImpactOnly').uncheck();
-    assert.match(await page.locator('#coverageRows').innerText(),/Electronics_3 \(lớp 1\)/);
-    assert.match(await page.locator('#coverageRows .coverage-removed').innerText(),/Book_101_5 \(lớp 5\)/);
+    assert.match(await page.locator('#coverageRows').innerText(),/Clothes_2 \(lớp 0\)/);
+    assert.match(await page.locator('#coverageRows .coverage-added').innerText(),/Electronics_6 \(lớp 3\)/);
     await page.locator('#coverageImpactOnly').check();
     assert.equal(await page.locator('#coverageRows .coverage-row').count(),0);
     await page.locator('#coverageDialog [data-close]').click();
@@ -1806,6 +1806,7 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     await waitArt('new');
     await page.locator('#reloadArt').click();
     await wait(()=>artRevision>0&&!playingLoad&&getImage(level.background.asset).complete&&getImage(level.background.asset).naturalWidth>0);
+    assert.match(await page.locator('#notice').innerText(),/dữ liệu viền đóng gói/);
     assert((await currentArt()).every(url=>url.includes('?art=')));
     assert.equal(await page.locator('#jsonContent').inputValue(),unityWithNewArt);
     await openCoverageUnder('unity');
@@ -2195,7 +2196,7 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
     const repaired104=await page.evaluate(async()=>{
       const source=(await readAssetLevelPack('gdd-updated')).levels[103];
       const assets=[...new Set(source.items.map(item=>item.asset))];
-      const masks=new Map(await Promise.all(assets.map(async asset=>[asset,await loadArtMask(asset,'new')])));
+      const masks=new Map(await Promise.all(assets.map(async asset=>[asset,await loadArtMask(asset,'original')])));
       const originalRule=getCoverageRule();
       setCoverageRule('unity');
       try{
@@ -2212,6 +2213,58 @@ const url=process.env.TIDY_TEST_URL || pathToFileURL(path.join(__dirname,'index.
       }finally{setCoverageRule(originalRule);}
     });
     assert.deepEqual(repaired104,{sameItems:true,sameBoxes:true,proof:209,moved:true});
+
+    await page.bringToFront();
+    await page.selectOption('#artSource','new');
+    await waitArt('new');
+    await page.evaluate(async()=>{
+      const rows=Offline.catalog.items.filter(a=>a.displayName&&Offline.artURL(a.path,'new').includes('/New/')).slice(0,2);
+      const make=async(color,inset=0)=>{
+        const c=document.createElement('canvas');c.width=c.height=64;
+        const g=c.getContext('2d');g.fillStyle=color;g.fillRect(inset,0,64-inset,64);
+        return new Promise(resolve=>c.toBlob(resolve));
+      };
+      let version=1;
+      const files=new Map();
+      function folder(prefix){
+        return {name:prefix.split('/').at(-1),getDirectoryHandle:async q=>folder([prefix,q].filter(Boolean).join('/')),
+          getFileHandle:async name=>{
+            const key=prefix+'/'+name;
+            if(!files.has(key))throw new DOMException('missing','NotFoundError');
+            return {getFile:async()=>files.get(key)};
+          }};
+      }
+      const path=asset=>Offline.artURL(asset,'new').slice('./Art/'.length).split('/').map(decodeURIComponent).join('/');
+      window.putTestArt=async(i,color,inset)=>{
+        const key=path(rows[i].path);
+        files.set(key,new File([await make(color,inset)],key.split('/').at(-1),{type:'image/png',lastModified:version++}));
+      };
+      await window.putTestArt(0,'#f00',0);await window.putTestArt(1,'#0f0',0);
+      window.showDirectoryPicker=async()=>({...folder(''),name:'Art'});
+      const levels=rows.map(asset=>{
+        const doc=newLevel();doc.key='art-test-'+asset.id;
+        doc.items=[{uid:'1',asset:asset.path,x:0,y:0,group:1,width:100,height:100,angle:0,scaleX:1,scaleY:1,layer:0}];
+        doc.boxes=[{group:1,count:1,label:'Test'}];
+        return doc;
+      });
+      await importPack(()=>({key:'live-art-test',levels,rejected:[]}));
+    });
+    await page.waitForFunction(()=>batchScan?.results.size===2&&!batchScan.pending.size);
+    await page.locator('#reloadArt').click();
+    await page.waitForFunction(()=>liveArt&&!playingLoad&&batchScan?.results.size===2&&!batchScan.pending.size);
+    const keys=()=>page.evaluate(()=>batch.levels.map(batchSolveKey));
+    const previous=await keys();
+    await page.evaluate(()=>{window.keepCached=batchScan.results.get(1);});
+    await page.evaluate(async()=>{await window.putTestArt(0,'#fff',36);window.dispatchEvent(new Event('focus'));});
+    await page.waitForFunction(previous=>!liveArtJob&&batch.levels.map(batchSolveKey)[0]!==previous[0]&&batchScan?.results.size===2&&!batchScan.pending.size,previous);
+    assert.equal((await keys())[1],previous[1]);
+    assert(await page.evaluate(()=>batchScan.results.get(1)===window.keepCached));
+    assert(await page.evaluate(()=>{const art=liveArt.mask(level.items[0].asset,'new');return art?.shape.unityPixels.alpha(0,32)===0&&art.shape.unityPixels.alpha(48,32)===255}));
+    const changed=await keys();
+    const rev=await page.evaluate(()=>artRevision);
+    await page.evaluate(async()=>{await window.putTestArt(0,'#00f',36);window.dispatchEvent(new Event('focus'));});
+    await page.waitForFunction(rev=>!liveArtJob&&artRevision>rev,rev);
+    assert.deepEqual(await keys(),changed);
 
     assert.deepEqual(errors,[]);
     assert.deepEqual(network,[]);
