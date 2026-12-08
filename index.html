@@ -35,7 +35,7 @@
    </div>
    <div class="coordinate" id="coord">X 0 · Y 0</div><div id="modeTip" class="mode-tip" hidden></div><div id="finish" class="finish" hidden></div>
   </div>
- <footer class="workfoot"><span id="notice" role="status">Đang mở tool…</span><div id="solveReadout" class="solve-readout" hidden><span id="solveStatus" role="status"></span><button id="openLevelProgress" type="button" aria-haspopup="dialog" aria-controls="levelProgressDialog" aria-label="Xem Level Progress" aria-describedby="solveStatus" title="Xem Level Progress" hidden></button></div><button id="repairCurrentQueue" class="primary" type="button" aria-describedby="solveStatus" hidden>Sửa nhanh</button><span id="boxBalance" aria-live="polite" hidden></span><button id="trimBoxes" class="primary" type="button" hidden>Sửa nhanh hộp</button><span id="zoomText">100%</span><button id="editHelp" title="Phím tắt và thao tác canvas">Phím tắt</button></footer>
+ <footer class="workfoot"><span id="notice" role="status">Đang mở tool…</span><div id="solveReadout" class="solve-readout" hidden><span id="solveStatus" role="status"></span><button id="openLevelProgress" type="button" aria-haspopup="dialog" aria-controls="levelProgressDialog" aria-label="Xem Level Progress" aria-describedby="solveStatus" title="Xem Level Progress" hidden></button></div><button id="repairCurrentQueue" class="primary" type="button" aria-describedby="solveStatus" hidden>Sửa nhanh</button><span id="boxBalance" aria-live="polite" hidden></span><button id="trimBoxes" class="primary" type="button" hidden>Sửa nhanh hộp</button><span id="zoomText">100%</span><button id="openLevelCapture" type="button" title="Chụp ảnh bắt đầu và hoàn thành">Chụp 9:16…</button><button id="editHelp" title="Phím tắt và thao tác canvas">Phím tắt</button></footer>
  </section>
  <aside class="sidebar inspect" id="inspector">
   <div id="resizeInspector" class="sidebar-divider" role="separator" aria-label="Độ rộng bảng cấu hình" aria-controls="inspector" aria-orientation="vertical" tabindex="0" title="Kéo để chỉnh độ rộng bảng cấu hình"></div>
@@ -143,6 +143,24 @@
  </div>
 </dialog>
 <dialog id="reportDialog"><div class="dialog-head"><div><div class="overline">KẾT QUẢ</div><h2>Báo cáo chuyển level</h2></div><button data-close="reportDialog" aria-label="Đóng">✕</button></div><div class="dialog-content"><p id="reportSummary"></p><div id="reportRows"></div><button id="downloadReport">Tải báo cáo JSON</button></div></dialog>
+<dialog id="levelCaptureDialog" aria-labelledby="levelCaptureTitle">
+ <div class="dialog-head"><h2 id="levelCaptureTitle">Chụp level 9:16</h2><button id="closeLevelCapture" type="button" data-close="levelCaptureDialog" aria-label="Đóng">✕</button></div>
+ <div class="dialog-content">
+  <p class="generator-help">Mỗi level có hai ảnh PNG 1080 × 1920. Ảnh Start có đồ và hộp đang mở. Ảnh Ending chỉ có nền.</p>
+  <div id="levelCaptureArt" class="inline flex-wrap" hidden>
+   <button id="pickLevelCaptureArt" type="button">Chọn thư mục Art…</button>
+   <small id="levelCaptureArtName"></small>
+   <input id="levelCaptureArtInput" type="file" webkitdirectory hidden>
+  </div>
+  <div class="inline flex-wrap">
+   <button id="captureCurrentLevel" class="primary" type="button">Chụp level hiện tại</button>
+   <button id="captureAllLevels" type="button">Chụp tất cả level</button>
+   <button id="cancelLevelCapture" type="button" hidden>Dừng</button>
+  </div>
+  <progress id="levelCaptureProgress" hidden></progress>
+  <p id="levelCaptureStatus" role="status" aria-live="polite"></p>
+ </div>
+</dialog>
 <dialog id="unityPackDialog" aria-labelledby="unityPackTitle">
  <div class="dialog-head"><h2 id="unityPackTitle">Xuất bộ Unity</h2><button id="closeUnityPack" data-close="unityPackDialog" aria-label="Đóng">✕</button></div>
  <div class="dialog-content">
@@ -269,5 +287,6 @@
 <script defer src="./data/unity-category-icons.js"></script>
 <script defer src="./unity-box-hud.js"></script>
 <script defer src="./live-art.js"></script>
+<script defer src="./level-capture.js"></script>
 <script defer src="./app.js"></script>
 </body></html>

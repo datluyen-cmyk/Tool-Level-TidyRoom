@@ -42,6 +42,7 @@ let coverageReview=null,coverageComparison=null,coverageFocus=null;
 let ruleCoverage=null;
 let fileTargets={},batchFileTargets=[],fileSaveBusy=false;
 let unityPackArt=null,unityPackFolder=null,unityPackExporting=false,unityPackFolderUnavailable=false;
+let levelCaptureReader=null,levelCaptureArtName='',levelCaptureJob=null;
 const jsonFileType={description:'JSON level',accept:{'application/json':['.json']}};
 let botJob=null,botReplay=null,autoBotJob=null,editorSolveJob=null,botStall=null;
 let queuedSolve=null,solveTimer=null,solveFeedback=null,solvePopupTimer=null;
@@ -2714,7 +2715,7 @@ function canAdvanceBatchScan(){
     comparingArt.repairJob||comparingArt.solutions?.some(column=>!column.done));
   return !game&&!playingLoad&&!editingPlaytest&&!generationBusy&&!variantJob&&!queueRepairJob&&!coverageBusy&&
     !editorSolveJob&&!matchesEditorSolve(queuedSolve)&&!drag&&!paletteGesture&&!busyImport&&
-    !unityPackExporting&&!fileSaveBusy;
+    !unityPackExporting&&!fileSaveBusy&&!levelCaptureJob;
 }
 function rescheduleBatchScan(){
   if(batchScanWake){
@@ -4688,6 +4689,15 @@ function bind(){
   });
   $('savePack').onclick=()=>{syncBatch();saveLevelData((batch.key||'tidy-level-pack')+'.json',()=>Offline.compactPack(batch));};
   $('exportUnityPack').onclick=openUnityPackExport;
+  $('openLevelCapture').onclick=openLevelCapture;
+  $('pickLevelCaptureArt').onclick=pickLevelCaptureArt;
+  $('levelCaptureArtInput').onchange=useLevelCaptureArtFiles;
+  $('captureCurrentLevel').onclick=()=>exportLevelCaptures(false);
+  $('captureAllLevels').onclick=()=>exportLevelCaptures(true);
+  $('cancelLevelCapture').onclick=cancelLevelCaptures;
+  $('levelCaptureDialog').addEventListener('cancel',event=>{
+    if(levelCaptureJob){event.preventDefault();cancelLevelCaptures();}
+  });
   $('unityPackSelection').onchange=()=>{
     renderUnityPackExport();
     if($('unityPackSelection').value==='range')$('unityPackRange').focus();
@@ -4885,6 +4895,141 @@ async function exportUnityPack(){
     if(error.name==='AbortError')unityPackMessage('');
     else unityPackMessage(error.message,true);
   }finally{unityPackExporting=false;renderUnityPackExport();}
+}
+
+const localLevelCapture=()=>location.protocol==='file:';
+
+function levelCaptureMessage(message,error=false){
+  const status=$('levelCaptureStatus');
+  status.textContent=message;
+  status.dataset.error=String(error);
+}
+
+function renderLevelCapture(){
+  const local=localLevelCapture(),busy=!!levelCaptureJob,total=batch?.levels.length??0;
+  const artFolder=levelCaptureArtName||(liveArt&&!liveArtPermissionLost?liveArt.root.name:'');
+  $('levelCaptureArt').hidden=!local;
+  $('levelCaptureArtName').textContent=artFolder?'Đang dùng '+artFolder:'Cấp quyền đọc Art để lưu PNG khi mở tool offline.';
+  $('closeLevelCapture').disabled=busy;
+  $('pickLevelCaptureArt').disabled=busy;
+  $('captureCurrentLevel').disabled=busy||!level||local&&!artFolder;
+  $('captureAllLevels').disabled=busy||!total||local&&!artFolder;
+  $('captureAllLevels').textContent=total?`Chụp tất cả level (${total})`:'Chụp tất cả level';
+  $('cancelLevelCapture').hidden=!busy;
+  $('cancelLevelCapture').disabled=!!levelCaptureJob?.cancelled;
+}
+
+function openLevelCapture(){
+  if(!level||playingLoad||drag||busyImport||levelCaptureJob)return;
+  $('levelCaptureProgress').hidden=true;
+  levelCaptureMessage('');
+  renderLevelCapture();
+  $('levelCaptureDialog').showModal();
+}
+
+async function pickLevelCaptureArt(){
+  if(levelCaptureJob)return;
+  if(!window.showDirectoryPicker){$('levelCaptureArtInput').click();return;}
+  try{
+    const directory=await window.showDirectoryPicker({id:'tidy-capture-art',mode:'read',
+      ...(savedArtDirectory&&{startIn:savedArtDirectory})});
+    const root=await TidyLiveArt.open(directory);
+    const read=TidyLiveArt.fileReader(root);
+    levelCaptureReader=url=>read(captureArtParts(url));
+    levelCaptureArtName=root.name;
+    levelCaptureMessage('');
+  }catch(error){
+    if(error.name==='SecurityError'||error.name==='NotSupportedError'){$('levelCaptureArtInput').click();return;}
+    if(error.name!=='AbortError')levelCaptureMessage(error.message,true);
+  }
+  renderLevelCapture();
+}
+
+function captureArtParts(url){
+  return url.slice('./Art/'.length).split('/').map(decodeURIComponent);
+}
+
+function useLevelCaptureArtFiles(event){
+  const files=[...event.target.files];
+  event.target.value='';
+  if(!files.length)return;
+  const byPath=new Map();
+  for(const file of files){
+    const parts=file.webkitRelativePath.split('/'),art=parts.indexOf('Art');
+    if(art<0||!['New','Original'].includes(parts[art+1]))continue;
+    byPath.set(parts.slice(art+1).join('/'),file);
+  }
+  if(!byPath.size){levelCaptureMessage('Chọn thư mục Art của tool, nơi có cả New và Original.',true);return;}
+  levelCaptureReader=url=>byPath.get(captureArtParts(url).join('/'));
+  levelCaptureArtName='Art';
+  levelCaptureMessage('');
+  renderLevelCapture();
+}
+
+function cancelLevelCaptures(){
+  if(levelCaptureJob)levelCaptureJob.cancelled=true;
+  renderLevelCapture();
+}
+
+async function exportLevelCaptures(all){
+  if(levelCaptureJob||!level||all&&!batch?.levels.length)return;
+  const liveRoot=liveArt&&!liveArtPermissionLost?liveArt.root:null;
+  let read=levelCaptureReader;
+  if(!localLevelCapture()){
+    read=async url=>{
+      const result=await fetch(url,{cache:'no-cache'});
+      return result.ok?result.blob():null;
+    };
+  }else if(!read&&liveRoot){
+    const readFile=TidyLiveArt.fileReader(liveRoot);
+    read=url=>readFile(captureArtParts(url));
+  }
+  if(!read)return;
+  syncBatch();
+  const docs=all?batch.levels:[level];
+  const mode=all?previewArtChoice:activeArtSource();
+  const first=all?1:batchPos>=0?batchPos+1:boosterLevelNumber();
+  const name=all?`Level_9x16_${docs.length}_man.zip`:`Level_${first}_9x16.zip`;
+  const job=levelCaptureJob={cancelled:false};
+  const progress=$('levelCaptureProgress'),zip=new JSZip(),failed=[];
+  progress.hidden=false;progress.max=docs.length;progress.value=0;
+  renderLevelCapture();
+  try{
+    for(const [index,doc] of docs.entries()){
+      if(job.cancelled)break;
+      const number=first+index;
+      levelCaptureMessage(`Đang chụp level ${number} · ${index+1}/${docs.length} · ${mode==='new'?'Art mới':'Art gốc'}`);
+      try{
+        const {start,ending}=await TidyLevelCapture.takePair(doc,mode,read);
+        if(job.cancelled)break;
+        zip.file(`Level_${number}_Start.png`,start);
+        zip.file(`Level_${number}_Ending.png`,ending);
+      }catch(error){
+        if(error.name==='NotAllowedError'||error.name==='SecurityError')throw error;
+        failed.push(`Level ${number} · ${error.message}`);
+      }
+      progress.value=index+1;
+    }
+    if(job.cancelled){levelCaptureMessage('Đã dừng chụp ảnh.');return;}
+    const count=docs.length-failed.length;
+    if(count){
+      levelCaptureMessage('Đang đóng gói ảnh…');
+      const archive=await zip.generateAsync({type:'blob',streamFiles:true});
+      if(job.cancelled){levelCaptureMessage('Đã dừng chụp ảnh.');return;}
+      downloadBlob(name,archive);
+    }
+    const summary=`Đã xuất ${count*2} ảnh cho ${count}/${docs.length} level.${count?' '+name:''}`;
+    levelCaptureMessage([summary,...failed].join('\n'),!!failed.length);
+    if(count)say(summary);
+  }catch(error){
+    const message=error.name==='NotAllowedError'||error.name==='SecurityError'
+      ?'Chọn lại thư mục Art để cấp quyền đọc ảnh.':error.message;
+    levelCaptureMessage(message,true);
+  }finally{
+    levelCaptureJob=null;
+    renderLevelCapture();
+    rescheduleBatchScan();
+  }
 }
 
 function saveLevelData(filename, encode, indent){

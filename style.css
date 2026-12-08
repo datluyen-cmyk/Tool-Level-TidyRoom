@@ -27,7 +27,10 @@ dialog{width:min(570px,calc(100% - 28px));padding:0;border:1px solid var(--line)
 #coverageAudit{white-space:normal}
 #unityPackWithArt{width:auto;margin:0;accent-color:var(--green)}
 #unityPackStatus{font-size:13px;overflow-wrap:anywhere}
-#unityPackStatus[data-error="true"]{color:var(--danger)}
+#unityPackStatus[data-error="true"],#levelCaptureStatus[data-error="true"]{color:var(--danger)}
+#levelCaptureStatus{white-space:pre-line;overflow-wrap:anywhere}
+#levelCaptureStatus:empty{display:none}
+#levelCaptureProgress{width:100%;accent-color:var(--green)}
 #coverageRows{display:grid;gap:6px;max-height:43vh;overflow:auto}
 .coverage-filter{display:grid;gap:3px}
 .coverage-filter input{width:auto;margin:0;accent-color:var(--green)}

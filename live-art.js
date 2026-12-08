@@ -126,5 +126,5 @@ const TidyLiveArt=(()=>{
     return {root,mask,scan};
   }
 
-  return {open,create};
+  return {open,create,fileReader};
 })();
