@@ -497,10 +497,17 @@ function updateBatchOption(node,doc,index){
   node.textContent=parts.join(' · ');
   node.dataset.solveState=state;
 }
+function renderFolderCheckButton(){
+  const button=$('checkFolderSolvable'),scan=currentBatchScan();
+  button.hidden=!batch?.fromFolder;
+  button.disabled=!canEdit()||busyImport||generationBusy||!!editingPlaytest||!!queueRepairJob||!!variantJob||
+    !!editorSolveJob||fileSaveBusy||unityPackExporting||!!(scan?.recheck&&scan.pending.size);
+}
 function renderBatchScanProgress(index){
   const scan=currentBatchScan(),status=$('batchSolveStatus');
   status.hidden=!scan;
-  if(scan)status.textContent=`Đã kiểm ${scan.results.size}/${batch.levels.length}`;
+  if(scan)status.textContent=`${scan.recheck&&scan.pending.size?'Đang kiểm lại':'Đã kiểm'} ${scan.results.size}/${batch.levels.length}`;
+  renderFolderCheckButton();
   renderLevelProgress(index);
 }
 
@@ -513,7 +520,7 @@ function selectBatchLevel(position){
 }
 
 function canOpenLevelProgress(){
-  return !!batch?.levels.length&&batchPos>=0&&canEdit()&&!variantPreview&&!busyImport;
+  return !!batch?.levels.length&&batchPos>=0&&canEdit()&&!variantPreview&&!busyImport&&!queueRepairJob?.level;
 }
 
 function openLevelProgress(){
@@ -571,14 +578,34 @@ function unsolvedQueuePositions(scan){
   return [...(scan?.results??[])].filter(([,result])=>result.state==='unsolved').map(([index])=>index).sort((a,b)=>a-b);
 }
 
+function canRepairQueue(){
+  return canEdit()&&!queueRepairJob&&!editorSolveJob&&!generationBusy&&!editingPlaytest&&!fileSaveBusy&&!variantJob&&!drag&&!busyImport;
+}
+
 function renderQueueRepairControls(){
   if(!$('levelProgressDialog').open)return;
   const scan=currentBatchScan(),count=unsolvedQueuePositions(scan).length,repair=$('repairLevelQueues');
   repair.textContent=count?`Sửa nhanh (${count} màn)`:'Sửa nhanh';
-  repair.disabled=!!queueRepairJob||!count||!!editorSolveJob||generationBusy||!!editingPlaytest||fileSaveBusy||!!variantJob;
+  repair.disabled=!count||!canRepairQueue();
   $('closeLevelProgress').disabled=!!queueRepairJob;
   $('stopQueueRepair').hidden=!queueRepairJob;
   $('stopQueueRepair').disabled=!!queueRepairJob?.cancelled;
+}
+
+async function findQueueRepair(source,art,isCurrent){
+  const assets=[...new Set(source.items.map(item=>item.asset))];
+  const shapes=await Promise.all(assets.map(asset=>loadArtMask(asset,art)));
+  if(!isCurrent())return;
+  const masks=new Map(assets.map((asset,i)=>[asset,shapes[i]]));
+  const result=await TidyVariant.repairBoxQueue(source,masks,isCurrent);
+  if(!result||!isCurrent())return;
+  const {board}=result;
+  const analysis=await TidySolvable.analyze(board,isCurrent,{checkedPath:result.selected.route.path,checkpoint:false});
+  if(!isCurrent())return;
+  const selected=analysis?.selected??result.selected;
+  const difficulty=await TidyVariant.scorePlaytest(board,selected.proof,analysis,isCurrent);
+  if(!difficulty||!isCurrent())return;
+  return {doc:Offline.attachProof(board.level,selected.route.path),selected,difficulty};
 }
 
 async function repairUnsolvedQueues(){
@@ -598,28 +625,16 @@ async function repairUnsolvedQueues(){
       const source=batch.levels[index],before=scan.results.get(index);
       status.textContent=`Đang thử đổi hộp màn ${index+1} · ${attempted+1}/${targets.length} · Đã sửa ${fixed}`;
       try{
-        const assets=[...new Set(source.items.map(item=>item.asset))];
-        const shapes=await Promise.all(assets.map(asset=>loadArtMask(asset,previewArtChoice)));
+        const result=await findQueueRepair(source,previewArtChoice,isCurrent);
         if(!isCurrent())break;
-        const masks=new Map(assets.map((asset,i)=>[asset,shapes[i]]));
-        const result=await TidyVariant.repairBoxQueue(source,masks,isCurrent);
-        if(!isCurrent())break;
-        if(result){
-          const {board}=result;
-          const analysis=await TidySolvable.analyze(board,isCurrent,{checkedPath:result.selected.route.path,checkpoint:false});
-          if(!isCurrent())break;
-          const selected=analysis?.selected??result.selected;
-          const difficulty=await TidyVariant.scorePlaytest(board,selected.proof,analysis,isCurrent);
-          if(!isCurrent())break;
-          if(difficulty&&batch.levels[index]===source&&scan.results.get(index)===before){
-            const doc=Offline.attachProof(board.level,selected.route.path);
-            applyVariantToDraft(doc,index);
-            renderBatch();
-            if(index===batchPos&&!legacyHitActive){queuedSolve=null;solveFeedback=null;botStall=null;}
-            recordBatchScanResult(scan,index,{key:batchSolveKey(doc),state:'solved',peak:selected.proof.peak,
-              path:selected.route.path,...difficultyFields(difficulty)});
-            fixed++;
-          }
+        if(result&&batch.levels[index]===source&&scan.results.get(index)===before){
+          const {doc,selected,difficulty}=result;
+          applyVariantToDraft(doc,index);
+          renderBatch();
+          if(index===batchPos&&!legacyHitActive){queuedSolve=null;solveFeedback=null;botStall=null;}
+          recordBatchScanResult(scan,index,{key:batchSolveKey(doc),state:'solved',peak:selected.proof.peak,
+            path:selected.route.path,...difficultyFields(difficulty)});
+          fixed++;
         }
       }catch(error){
         console.warn(`Sửa nhanh màn ${index+1}: ${error.message}`);
@@ -634,6 +649,45 @@ async function repairUnsolvedQueues(){
     renderQueueRepairControls();
     renderSolveControls();
     rescheduleBatchScan();
+  }
+}
+
+async function repairCurrentQueue(){
+  const button=$('repairCurrentQueue');
+  if(button.hidden||button.disabled||!canRepairQueue())return;
+  const context=level,key=solveKey(),job={level:context};
+  const isCurrent=()=>queueRepairJob===job&&level===context&&canEdit()&&
+    !editingPlaytest&&!drag&&!busyImport&&!generationBusy&&!variantJob&&solveKey()===key;
+  queueRepairJob=job;
+  $('play').disabled=true;
+  renderSolveControls();
+  say('Đang thử đổi thứ tự hộp cho màn này…');
+  let failure='';
+  try{
+    const result=await findQueueRepair(playtestDocument(),activeArtSource(),isCurrent);
+    if(!isCurrent())return;
+    if(!result){
+      failure='Chưa tìm được thứ tự hộp có đường giải cho màn này.';
+      return;
+    }
+    const {doc,selected,difficulty}=result;
+    patch(()=>{
+      level.boxes=doc.boxes;
+      selectedBox=null;
+      Offline.attachProof(level,selected.route.path);
+    });
+    queuedSolve=null;botStall=null;
+    const repairedKey=solveKey(),message=withDifficulty(winningRouteMessage(selected.proof),difficulty.score);
+    solveFeedback={context:level,key:repairedKey,state:'success',message,path:selected.route.path};
+    recordBatchRoute(repairedKey,'solved',selected,difficulty);
+    say(`Đã đổi thứ tự hộp · ${message}`);
+  }catch(error){if(isCurrent())failure=error.message;}
+  finally{
+    queueRepairJob=null;
+    $('play').disabled=false;
+    renderSolveControls();
+    rescheduleBatchScan();
+    if(failure){say(failure);showSolveError(failure);}
   }
 }
 
@@ -1208,7 +1262,7 @@ async function generate(scatterLayout){
       if(!snapshot.items.length)throw Error('Đặt ít nhất một món đồ trước khi sinh hộp.');
       if(snapshot.boxes.length&&!confirm('Tạo lại hàng đợi hộp từ bố cục hiện tại? Có thể Hoàn tác sau khi sinh.'))return;
     }
-    generationBusy=true;renderPanel();renderVariantPreview();renderCoverageRule();$('play').disabled=true;
+    generationBusy=true;renderPanel();renderVariantPreview();renderSolveControls();$('play').disabled=true;
     say(scatterLayout?'Đang rải đồ và kiểm tra đường thắng…':'Đang sinh hộp và kiểm tra đường thắng…');
     await new Promise(resolve=>requestAnimationFrame(resolve));
     const pieces=useZones?await scatterPieces(snapshot,template,groups):null;
@@ -1486,10 +1540,15 @@ function renderPanel(){
   }
 }
 function renderBoxBalance(){
-  const status=$('boxBalance');
+  const status=$('boxBalance'),trim=$('trimBoxes');
   status.hidden=!!game||(!level.items.length&&!level.boxes.length);
-  if(status.hidden)return;
+  if(status.hidden){trim.hidden=true;return;}
   const {deltas}=check(level);
+  const hasExtraItems=deltas.some(({have,want})=>have>want);
+  trim.hidden=!canEdit()||!deltas.some(({have,want})=>have<want);
+  trim.disabled=!level.items.length||hasExtraItems||generationBusy||!!editorSolveJob||!!queueRepairJob;
+  trim.title=!level.items.length?'Cần còn ít nhất một món trên màn.':hasExtraItems?
+    'Xử lý các nhóm đang thừa đồ trước khi giảm ô hộp.':'Giảm ô hộp cho vừa số đồ còn lại và kiểm tra đường giải.';
   const names=new Map(level.boxes.map(box=>[box.group,box.label]));
   const parts=deltas.map(({group,have,want})=>{
     const shortage=have<want;
@@ -1539,7 +1598,6 @@ function render(){
   renderVariantPreview();
   renderSolveControls();
   renderPlacement();
-  renderBoxBalance();
   if(!game){clearPlayMotion();$('finish').hidden=true;}
   syncBatch();renderBatch();renderPanel();
   if(game)renderPlay();
@@ -1617,8 +1675,10 @@ function bindBoxDrag(list,horizontal){
   list.addEventListener('dragend',()=>{source=null;clearMark();});
 }
 function removeItem(){
-  if(!selection.size)return;
+  if(!canEdit()||drag||!chosen().length)return;
+  const winningRoute=(!editingPlaytest&&matchesEditorSolve(solveFeedback)?solveFeedback.path:undefined)??batchWinningPath(level,batchPos);
   patch(()=>{level.items=level.items.filter(i=>!selection.has(i.uid));selection=new Set();});
+  if(winningRoute)history.at(-1).winningRoute=winningRoute;
 }
 function cancelPlacement(){
   if(!pending&&!ghost)return;
@@ -2453,6 +2513,82 @@ function makePlaytestBoard(doc,previous){
   if(previous?.moves)board.continueFrom(previous);
   return board;
 }
+
+function survivingWinningRoute(doc){
+  const remaining=new Map(sorted(doc.items).map(({uid},i)=>[uid,i]));
+  for(let i=history.length-1;i>=0;i--){
+    const {level:before,winningRoute}=history[i];
+    const path=winningRoute??Offline.proofRoute(before);
+    if(!path)continue;
+    const items=sorted(before.items);
+    const mapped=path.map(index=>remaining.get(items[index]?.uid)).filter(index=>index!==undefined);
+    if(mapped.length===doc.items.length)return mapped;
+  }
+}
+
+async function trimBoxesToItems(){
+  const button=$('trimBoxes');
+  if(button.hidden||button.disabled||!canEdit()||drag||generationBusy||variantJob||busyImport)return;
+  const context=level,key=solveKey(),playtest=editingPlaytest,previous=playtest?.board;
+  const source=playtestDocument(),{deltas}=check(source);
+  const candidates=TidyVariant.reducedBoxQueues(source.boxes,deltas,lockedBoxCount());
+  if(!candidates.length||playtest&&!canContinuePlaytest(source)){
+    say('Không đủ ô ở các hộp chưa mở để giảm. Hãy dừng Playtest rồi sửa từ đầu màn.');
+    return;
+  }
+  const isCurrent=()=>level===context&&editingPlaytest===playtest&&canEdit()&&!drag&&solveKey()===key;
+  const checkedPath=survivingWinningRoute(source);
+  const checkBoard=async(board,path)=>TidySolvable.bestRoute(board,{path})??
+    (await TidySolvable.analyze(board,isCurrent,{checkpoint:false,searchMs:2000}))?.selected;
+  generationBusy=true;
+  $('play').disabled=true;
+  renderPanel();renderVariantPreview();renderSolveControls();
+  say('Đang giảm ô hộp và kiểm tra đường giải…');
+  let failure='';
+  try{
+    await Promise.all([...new Set(source.items.map(it=>it.asset))].map(getMask));
+    let boxes,selected,reordered=false;
+    for(const candidate of candidates){
+      if(!isCurrent())return;
+      const doc={...source,boxes:candidate};
+      const solution=await checkBoard(makePlaytestBoard(doc),checkedPath);
+      if(!isCurrent())return;
+      if(!solution)continue;
+      if(previous?.moves){
+        const currentBoard=makePlaytestBoard(doc,previous);
+        const continuation=await checkBoard(currentBoard,solution.route.path.filter(i=>currentBoard.room.has(i)));
+        if(!continuation)continue;
+      }
+      boxes=candidate;selected=solution;
+      break;
+    }
+    if(!selected&&!previous?.moves&&isCurrent()){
+      const repaired=await TidyVariant.repairBoxQueue({...source,boxes:candidates[0]},masks,isCurrent);
+      if(repaired){boxes=repaired.board.level.boxes;selected=repaired.selected;reordered=true;}
+    }
+    if(!isCurrent())return;
+    if(!selected){
+      failure='Chưa tìm được đường giải sau khi giảm ô hộp. Hàng đợi hộp chưa được cập nhật.';
+      return;
+    }
+    Offline.validate({...source,boxes},true);
+    const removed=source.boxes.length-boxes.length;
+    const slots=deltas.reduce((total,row)=>total+row.want-row.have,0);
+    patch(()=>{
+      level.boxes=boxes;
+      selectedBox=null;
+      Offline.attachProof(level,selected.route.path);
+    });
+    say(`Đã giảm ${slots} ô${removed?` · Bỏ ${removed} hộp`:''}${reordered?' · Đã đổi thứ tự hộp':''} · ${winningRouteMessage(selected.proof)}.`);
+  }catch(error){if(isCurrent())failure=error.message;}
+  finally{
+    generationBusy=false;
+    $('play').disabled=false;
+    renderPanel();renderVariantPreview();renderSolveControls();rescheduleBatchScan();
+    if(failure){say(failure);showSolveError(failure);}
+  }
+}
+
 const colliderLabel=(rule,source)=>rule==='unity'?'Unity hiện tại':source?'RoomSort · collider gốc':'RoomSort · viền ảnh 4,5%';
 
 function solveKey(doc=level,legacy=legacyHitActive,rule=coverageSolveRule()){
@@ -2494,17 +2630,23 @@ function restoreBatchCheck(scan,index){
   scan.results.delete(index);
   scan.pending.add(index);
 }
-function startBatchScan(restored){
+function startBatchScan(restored,{recheck=false}={}){
   if(!batch.checkId){
     batch.checkId=newItemId();
     saveSoon();
   }
   const previous=batchScan?.pack.checkId===batch.checkId?batchScan.cache:null;
   const saved=restored?.id===batch.checkId&&restored.entries instanceof Map?restored.entries:null;
-  batchScan={pack:batch,config:batchScanConfig(),length:batch.levels.length,
-    pending:new Set(),results:new Map(),cache:previous??saved??new Map()};
+  const cache=recheck?new Map(previous):previous??saved??new Map();
+  if(recheck){
+    // Keep results for other art and cover settings, while making this pass start from scratch.
+    for(const index of batch.levels.keys())cache.delete(batchCacheSlot(index));
+    clearTimeout(solveTimer);solveTimer=null;queuedSolve=null;solveFeedback=null;botStall=null;
+  }
+  batchScan={pack:batch,config:batchScanConfig(),length:batch.levels.length,recheck,
+    pending:new Set(),results:new Map(),cache};
   for(const index of batch.levels.keys())restoreBatchCheck(batchScan,index);
-  if(batch.fromFolder&&batchScan.pending.size){
+  if(batch.fromFolder&&!recheck&&batchScan.pending.size){
     batchScan.hydrating=true;
     void restoreFolderChecks(batchScan);
   }
@@ -2727,20 +2869,26 @@ function renderCoverageRule(){
 }
 function renderSolveControls(){
   renderCoverageRule();
+  renderFolderCheckButton();
+  if(level)renderBoxBalance();
   const check=$('checkSolvable'),resume=$('resumeStalled');
   check.hidden=!!game;
-  check.disabled=playingLoad||generationBusy||!!editorSolveJob;
+  check.disabled=playingLoad||generationBusy||!!editorSolveJob||!!queueRepairJob;
   const moves=editingPlaytest?.board.moves??0;
   check.textContent=editorSolveJob?'Đang tìm đường giải…':moves?`Check từ lượt ${moves+1}`:'Check solvable';
   check.title=moves?'Giữ nguyên các lượt đã đi, khay chờ và hộp đang mở':'Tìm đường giải theo luật khay chờ đang chọn';
   const stall=currentBotStall();
   resume.hidden=!stall;
-  resume.disabled=playingLoad||generationBusy||!!editorSolveJob||botJob?.game===game;
+  resume.disabled=playingLoad||generationBusy||!!editorSolveJob||!!queueRepairJob||botJob?.game===game;
   if(stall)resume.title=`Dừng trước lượt ${(stall.start?.moves??0)+stall.points.length+1} · ${stall.reason}`;
-  const status=$('solveStatus'),progress=$('openLevelProgress');
+  const status=$('solveStatus'),progress=$('openLevelProgress'),repair=$('repairCurrentQueue');
   const report=game?null:matchesEditorSolve(solveFeedback)?solveFeedback:batchSolveFeedback();
   $('solveReadout').hidden=!report;
   progress.hidden=!report||!canOpenLevelProgress();
+  repair.hidden=report?.routeState!=='unsolved'||!canEdit()||!!editingPlaytest;
+  repair.disabled=!canRepairQueue()||level.boxes.length<3;
+  repair.textContent=queueRepairJob?.level===level?'Đang sửa…':'Sửa nhanh';
+  repair.title=level?.boxes.length<3?'Cần ít nhất 3 hộp để thay đổi hàng đợi.':'Thử đổi thứ tự hộp của màn đang mở để tìm đường thắng.';
   if(report?.state!=='error')$('solvePopup').hidden=true;
   if(report){
     status.dataset.state=report.state;
@@ -2783,7 +2931,8 @@ function batchSolveFeedback(){
     let message=withDifficulty(solved?winningRouteMessage(checked):batchRouteLabels[checked.state],current?checked.score:undefined);
     if(!current&&(solved||checked.state==='unsolved'))message+=' · Đang chấm độ khó…';
     const rule=colliderLabel(getCoverageRule(),TidyGame.sourceGeometry(level));
-    return {state:solved?'success':'error',message,details:current?`${message} · ${rule} · ${trayPressureLabel(checked)}`:`${message} · ${rule}`};
+    return {state:solved?'success':'error',routeState:checked.state,message,
+      details:current?`${message} · ${rule} · ${trayPressureLabel(checked)}`:`${message} · ${rule}`};
   }
   return {state:'pending',message:'Đang chờ kiểm tra đường giải…'};
 }
@@ -2796,8 +2945,8 @@ async function checkSolvable(automatic=false){
   if(matchesEditorSolve(queuedSolve)){
     clearTimeout(solveTimer);solveTimer=null;queuedSolve=null;
   }
-  const showResult=(state,message,details=message,{popup=true,path}={})=>{
-    solveFeedback={...entry,state,message,details,path};
+  const showResult=(state,message,details=message,{popup=true,path,routeState}={})=>{
+    solveFeedback={...entry,state,message,details,path,routeState};
     if(!automatic)say(details);
     renderSolveControls();
     if(state==='error'&&popup)showSolveError(message);
@@ -2847,7 +2996,7 @@ async function checkSolvable(automatic=false){
         `${message} · ${collider} · ${proof.points.length} lượt lấy đồ · ${proof.waits} lượt vào khay. ${certainty} ${trayPressureLabel(difficulty)}`,{path:route.path});
     }else{
       showResult('error',withDifficulty('Chưa tìm thấy đường giải',difficulty.score),
-        `${reportBotStall(result,board,context,key)} ${trayPressureLabel(difficulty)}`);
+        `${reportBotStall(result,board,context,key)} ${trayPressureLabel(difficulty)}`,{routeState:'unsolved'});
     }
   }catch(error){if(isCurrent())showResult('error',error.message);}
   finally{
@@ -4188,11 +4337,14 @@ function bind(){
     setEditorTheme(dark);
     try{localStorage.setItem(themePreference,dark?'dark':'light');}catch{}
   };
-  const changeArt=async (source,reload=false)=>{
-    if(playingLoad||generationBusy||variantJob||drag||busyImport||$('coverageDialog').open){
+  const changeArt=async (source,{reload=false,recheck=false}={})=>{
+    if(playingLoad||generationBusy||variantJob||drag||busyImport||$('coverageDialog').open||
+      (recheck&&$('checkFolderSolvable').disabled)){
       $('artSource').value=activeArtSource();
       return;
     }
+    const folderPack=recheck?batch:null;
+    let reloaded=false;
     const previous=game,previousSource=activeArtSource();
     if(!reload){
       if(variantPreview?.result.coverage)variantPreview.coverageArtOverride=source;
@@ -4223,21 +4375,27 @@ function bind(){
       }
       botStall=null;solveFeedback=null;listedBatch=null;
       await warmMasks();
+      reloaded=true;
       if(previous){
         const next=new Playtest(previous.level,masks,previous.coverageRule);
         if(previous.moves)next.continueFrom(previous);
         game=next;flash=null;playHover=null;resetHint();
       }
-      say(notice);
+      say(recheck?`Đang kiểm lại ${folderPack.levels.length} màn. ${notice}`:notice);
     }catch(error){if(error.name!=='AbortError')say(liveArtReadError(error));}
     finally{
       playingLoad=false;render();drawPalette();
-      if(batchScan?.pack===batch&&batchScan.config!==batchScanConfig())startBatchScan();
-      if(!game&&level.items.length)queueSolvabilityCheck();
+      if(reloaded&&folderPack===batch&&folderPack?.fromFolder){
+        startBatchScan(undefined,{recheck:true});
+      }else{
+        if(batchScan?.pack===batch&&batchScan.config!==batchScanConfig())startBatchScan();
+        if(!game&&level.items.length)queueSolvabilityCheck();
+      }
     }
   };
   $('artSource').onchange=()=>changeArt($('artSource').value);
-  $('reloadArt').onclick=()=>changeArt(activeArtSource(),true);
+  $('reloadArt').onclick=()=>changeArt(activeArtSource(),{reload:true});
+  $('checkFolderSolvable').onclick=()=>changeArt(previewArtChoice,{reload:true,recheck:true});
   bindSidebarResize('resizeCatalog','--catalog-width',1,170,540);
   bindSidebarResize('resizeInspector','--inspector-resized',-1,220,640);
   bindLayerDrag();
@@ -4336,6 +4494,8 @@ function bind(){
     row.scrollLeft+=e.deltaY*unit;e.preventDefault();
   },{passive:false});
   $('layerBack').onclick=()=>arrange(-1);$('layerFront').onclick=()=>arrange(1);$('delete').onclick=removeItem;$('duplicate').onclick=duplicate;
+  $('trimBoxes').onclick=trimBoxesToItems;
+  $('repairCurrentQueue').onclick=repairCurrentQueue;
   $('turnLeft').onclick=()=>turn(15);$('turnRight').onclick=()=>turn(-15);
   $('focusSelection').onclick=focusSelection;
   $('flipX').onclick=()=>flip('x');$('flipY').onclick=()=>flip('y');
@@ -4764,6 +4924,7 @@ function renderFileButtons(){
   overwrite.hidden=!target;
   overwrite.title=target?target.file.path:'';
   overwrite.disabled=!canEdit()||busyImport||fileSaveBusy||!!variantPreview;
+  renderFolderCheckButton();
   renderQueueRepairControls();
 }
 

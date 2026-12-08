@@ -117,6 +117,8 @@ dialog{width:min(570px,calc(100% - 28px));padding:0;border:1px solid var(--line)
 .work-actions{gap:4px}
 .work-actions button{padding:4px 6px;font-size:11px}
 .batchbar{gap:5px}
+.batchbar:has(#checkFolderSolvable:not([hidden])){flex-wrap:wrap}
+.batchbar select{min-width:0}
 .batchbar select,.batchbar button{padding:3px 7px;font-size:12px}
 #batchLevel{min-width:0;color:var(--ink)}
 #batchLevel option{color:var(--ink)}
@@ -159,6 +161,7 @@ dialog{width:min(570px,calc(100% - 28px));padding:0;border:1px solid var(--line)
 .solve-popup{position:absolute;z-index:3;bottom:36px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 24px);padding:9px 15px;border:1px solid #e8a49e;border-radius:9px;background:#fff2f0;color:#ab2725;box-shadow:0 4px 18px #15251c40;font-weight:700;text-align:center;pointer-events:none}
 #boxBalance{display:flex;min-width:0;max-width:55%;overflow-x:auto;scrollbar-width:thin;gap:8px;font-weight:650}
 #boxBalance span{white-space:nowrap}
+:is(#trimBoxes,#repairCurrentQueue){flex-shrink:0;padding:3px 7px;font-size:11px}
 .balance-short{color:#a52e32}
 .balance-extra{color:#87520d}
 .balance-ok{color:#25664c}

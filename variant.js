@@ -669,6 +669,28 @@ const TidyVariant = (() => {
     return null;
   }
 
+  function reducedBoxQueues(boxes,deltas,locked=0){
+    if(!deltas.length||deltas.some(({have,want})=>have>=want))return [];
+    const extraSlots=deltas.map(({group,have,want})=>[group,want-have]);
+    const candidates=new Map();
+    for(const [fromEnd,minimums] of [[true,[1,0]],[true,[0]],[false,[0]]]){
+      const surplus=new Map(extraSlots);
+      const editable=boxes.slice(locked).map(box=>({...box}));
+      const order=fromEnd?[...editable].reverse():editable;
+      for(const minimum of minimums)for(const box of order){
+        const excess=surplus.get(box.group)??0;
+        const cut=Math.min(excess,Math.max(0,box.count-minimum));
+        box.count-=cut;
+        if(cut)surplus.set(box.group,excess-cut);
+      }
+      if([...surplus.values()].some(Boolean))continue;
+      const candidate=[...boxes.slice(0,locked),...editable.filter(box=>box.count>0)];
+      const key=queue(candidate);
+      if(!candidates.has(key))candidates.set(key,candidate);
+    }
+    return [...candidates.values()];
+  }
+
   async function repairBoxQueue(source,masks,isCurrent=()=>true,random=Math.random){
     if(source.boxes.length<3||!TidyGame.check(source).ok)return null;
     const board=new Playtest(source,masks);
@@ -1193,5 +1215,5 @@ const TidyVariant = (() => {
       zones.every(zone=>inZone(next,zone)===anchors.get(item.uid).includes(zone));
   }
 
-  return {make,signature,repairGuard,repairBoxQueue,scorePlaytest,difficultyVersion};
+  return {make,signature,repairGuard,reducedBoxQueues,repairBoxQueue,scorePlaytest,difficultyVersion};
 })();
