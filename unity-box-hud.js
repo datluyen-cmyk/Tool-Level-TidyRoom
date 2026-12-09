@@ -119,5 +119,62 @@
     return null;
   }
 
-  window.UnityBoxHUD={render,place,hit};
+  const captureAssets=['ingame_box_normal.png','ingame_box_locked.png','ingame_icon_ads_big.png',
+    'ingame_frame_tray.png','ingame_frame_items_normal.png','ingame_frame_items_locked.png',
+    'ingame_icon_ads_small.png','GP_Frame_ItemCount.png','category-icons.webp'].map(file=>assetRoot+file);
+
+  function drawOpening(context,frame,level,sprites,images,font){
+    const art=(name,x,y,w,h)=>context.drawImage(images.get(assetRoot+name),x,y,w,h);
+    const text=(label,x,y,width,size,color,shadow)=>{
+      context.font=`${size}px "${font}", sans-serif`;
+      if(shadow){
+        context.fillStyle=shadow;
+        context.fillText(label,x+2,y+2,width);
+      }
+      context.fillStyle=color;
+      context.fillText(label,x,y,width);
+    };
+    const icons=images.get(assetRoot+'category-icons.webp');
+    const cellWidth=icons.width/atlas.columns,cellHeight=icons.height/atlas.rows;
+    context.save();
+    context.translate(frame.cx,frame.top);
+    context.scale(frame.scale,frame.scale);
+    context.textAlign='center';context.textBaseline='middle';
+    goalCards.forEach(({left,top,progress},index)=>{
+      if(index===2){
+        art('ingame_box_locked.png',left-9,top+25.1,298,246);
+        text('Unlock',left+140,top+90.4,257.6,40,'#413127');
+        art('ingame_icon_ads_big.png',left+93.3,top+160.1,112,66);
+        return;
+      }
+      const order=level.boxes[index];
+      if(!order)return;
+      art('ingame_box_normal.png',left-9,top+27,298,246);
+      const info=category(order);
+      text(info?.name??order.label,left+140,top+90,257.6,35,'#52302e');
+      const iconX=left+82.8,iconY=top+121.2,iconW=114.4,iconH=123.2;
+      if(info){
+        const column=info.index%atlas.columns,row=Math.floor(info.index/atlas.columns);
+        context.drawImage(icons,column*cellWidth,row*cellHeight,cellWidth,cellHeight,iconX,iconY,iconW,iconH);
+      }else{
+        const item=level.items.find(it=>it.group===order.group);
+        const sprite=item&&sprites.get(item.asset);
+        if(sprite){
+          const s=Math.min(iconW/sprite.width,iconH/sprite.height),w=sprite.width*s,h=sprite.height*s;
+          context.drawImage(sprite,iconX+(iconW-w)/2,iconY+(iconH-h)/2,w,h);
+        }
+      }
+      art('GP_Frame_ItemCount.png',left+progress,top+223.4,100,64);
+      text('0/'+order.count,left+progress+50,top+255.4,100,35,'#fff','#75492f');
+    });
+    art('ingame_frame_tray.png',tray.left,tray.top,tray.width,tray.height);
+    for(let i=0;i<totalSlots;i++){
+      const x=tray.left+slotInset+i*slotStep,y=tray.top+slotTop,locked=i>=playSlots;
+      art('ingame_frame_items_'+(locked?'locked':'normal')+'.png',x,y,slotSize,slotSize);
+      if(locked)art('ingame_icon_ads_small.png',x+18,y+29,70,48);
+    }
+    context.restore();
+  }
+
+  window.UnityBoxHUD={render,place,hit,drawOpening,captureAssets};
 })();

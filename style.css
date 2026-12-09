@@ -31,6 +31,7 @@ dialog{width:min(570px,calc(100% - 28px));padding:0;border:1px solid var(--line)
 #levelCaptureStatus{white-space:pre-line;overflow-wrap:anywhere}
 #levelCaptureStatus:empty{display:none}
 #levelCaptureProgress{width:100%;accent-color:var(--green)}
+.capture-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:8px}
 #coverageRows{display:grid;gap:6px;max-height:43vh;overflow:auto}
 .coverage-filter{display:grid;gap:3px}
 .coverage-filter input{width:auto;margin:0;accent-color:var(--green)}

@@ -126,5 +126,54 @@ const TidyLiveArt=(()=>{
     return {root,mask,scan};
   }
 
-  return {open,create,fileReader};
+  const imageFile=/\.(png|jpe?g|webp)$/i;
+  // Files in Art/{Original,New}/RoomSortOffline/{Items,Rooms} whose name the catalog does not know yet.
+  async function listNew(root,known){
+    const found=new Map();
+    for(const mode of ['Original','New']){
+      for(const kind of ['Items','Rooms']){
+        let folder;
+        try{
+          const assets=await (await root.getDirectoryHandle(mode)).getDirectoryHandle('RoomSortOffline');
+          folder=await assets.getDirectoryHandle(kind);
+        }catch(error){
+          if(!missing(error))throw error;
+          continue;
+        }
+        for await(const [name,handle] of folder.entries()){
+          if(handle.kind!=='file'||!imageFile.test(name)||known.has(name.toLowerCase()))continue;
+          const key=kind+'/'+name.toLowerCase();
+          const entry=found.get(key)??{kind,name,sources:[],handles:{}};
+          entry.sources.push(mode);
+          entry.handles[mode]=handle;
+          found.set(key,entry);
+        }
+      }
+    }
+    return [...found.values()].sort((a,b)=>a.name.localeCompare(b.name,'vi',{numeric:true}));
+  }
+
+  // Pixel size, plus the 40px silhouette mask the catalog stores for items.
+  async function measure(file,withMask){
+    const bitmap=await createImageBitmap(file);
+    try{
+      const {width,height}=bitmap;
+      if(!withMask)return {w:width,h:height};
+      const factor=Math.min(1,40/Math.max(width,height));
+      const maskW=Math.max(1,Math.round(width*factor)),maskH=Math.max(1,Math.round(height*factor));
+      const canvas=document.createElement('canvas');
+      canvas.width=maskW;canvas.height=maskH;
+      const context=canvas.getContext('2d',{willReadFrequently:true});
+      context.imageSmoothingQuality='high';
+      context.drawImage(bitmap,0,0,maskW,maskH);
+      const pixels=context.getImageData(0,0,maskW,maskH).data;
+      const bytes=new Uint8Array(Math.ceil(maskW*maskH/8));
+      for(let i=0;i<maskW*maskH;i++)if(pixels[i*4+3]>32)bytes[i>>3]|=1<<(i&7);
+      let binary='';
+      for(const byte of bytes)binary+=String.fromCharCode(byte);
+      return {w:width,h:height,maskW,maskH,bits:btoa(binary)};
+    }finally{bitmap.close();}
+  }
+
+  return {open,create,fileReader,listNew,measure};
 })();

@@ -165,6 +165,11 @@ const Offline = (() => {
         if (mode === 'new') folder = 'New';
       }
     }
+    const custom=items.get(path) ?? rooms.get(path);
+    if(custom?.sources){
+      const useNew=custom.sources.includes('New') && (mode==='new'||!custom.sources.includes('Original'));
+      folder=useNew?'New':'Original';
+    }
     const parts = local.split('/');
     if (parts[0] === 'Art') parts.splice(1, 0, folder);
     return './' + parts.map(encodeURIComponent).join('/');
@@ -657,5 +662,27 @@ const Offline = (() => {
     return new Response(payload.stream().pipeThrough(new CompressionStream('gzip'))).blob();
   }
 
-  return {catalog,sources,artURL,shape,loadPreviewMasks,reloadPreviewMasks,previewShape,previewUnityShape,previewAlignment,contentKey,coverageMaskKey,validate,library,importFiles,importFolder,isLevelFolderFile,serializeFolderLevel,unity,unityAssetPaths,compact,compactPack,formatJson,proofRoute,attachProof};
+  function addLocalArt(row){
+    const bg=row.path.startsWith(prefix+'Rooms/');
+    const lookup=bg?rooms:items, ids=bg?roomIds:itemIds;
+    if(lookup.has(row.path)||ids.has(catalogKey(row))||ids.has('custom:'+row.displayName))
+      throw Error('Tên hoặc mã ảnh đã có trong catalog.');
+    lookup.set(row.path,row);
+    ids.set(catalogKey(row),row);
+    ids.set('custom:'+row.displayName,row);
+    (bg?catalog.backgrounds:catalog.items).unshift(row);
+  }
+
+  // Lower-case file names the catalog already knows, so the Art scanner only offers truly new files.
+  function knownArtNames(){
+    const names=new Set(),add=value=>{if(typeof value==='string')names.add(value.split(/[\\/]/).at(-1).toLowerCase())};
+    for(const row of [...catalog.items,...catalog.backgrounds]){
+      add(row.path);add(row.url);add(row.bundlePath);
+      for(const replaced of [].concat(row.replaces??[]))add(replaced);
+    }
+    for(const [original,path] of gddTidyArt){add(original);add(path);}
+    previewArt.forEach(add);
+    return names;
+  }
+  return {catalog,sources,artURL,addLocalArt,knownArtNames,previewPath,shape,loadPreviewMasks,reloadPreviewMasks,previewShape,previewUnityShape,previewAlignment,contentKey,coverageMaskKey,validate,library,importFiles,importFolder,isLevelFolderFile,serializeFolderLevel,unity,unityAssetPaths,compact,compactPack,formatJson,proofRoute,attachProof};
 })();

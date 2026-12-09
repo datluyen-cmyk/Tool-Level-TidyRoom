@@ -73,6 +73,11 @@
       document.fonts.add(face);
       fontLoad=face.load().then(redraw,()=>{});
     }
+    paint(context,screen,levelNumber,banner,showHits,
+      (file,bounds,contain)=>sprite(context,file,bounds,redraw,contain),'Booster Rubik');
+  }
+
+  function paint(context,screen,levelNumber,banner,showHits,drawSprite,font){
     context.save();
     context.beginPath();context.rect(screen.left,screen.top,screen.width,screen.height);context.clip();
     context.translate(screen.cx,screen.bottom);context.scale(screen.scale,screen.scale);
@@ -80,21 +85,21 @@
     if(banner){
       const width=screen.width/screen.scale;
       context.fillStyle='#242828';context.fillRect(-width/2,-bannerHeight,width,bannerHeight);
-      context.font='36px "Booster Rubik", sans-serif';context.fillStyle='#e8eeea';
+      context.font=`36px "${font}", sans-serif`;context.fillStyle='#e8eeea';
       context.fillText('Banner',0,-bannerHeight/2);
     }
     for(const {x,y,icon,unlock,locked,hit,badge} of layout(levelNumber,banner)){
-      sprite(context,'ingame_button_booster.png',rect(x-81,y-81,162,162),redraw);
+      drawSprite('ingame_button_booster.png',rect(x-81,y-81,162,162));
       context.fillStyle='#fff';
       if(locked){
-        sprite(context,'ingame_icon_locked_booster.png',rect(x-28,y-43,66,76),redraw);
-        context.font='45px "Booster Rubik", sans-serif';
+        drawSprite('ingame_icon_locked_booster.png',rect(x-28,y-43,66,76));
+        context.font=`45px "${font}", sans-serif`;
         context.fillStyle='#7e6242';context.fillText('Lv.'+unlock,x+2,y+73.5);
         context.fillStyle='#fff';context.fillText('Lv.'+unlock,x,y+71.5);
       }else{
-        sprite(context,icon,rect(x-72,y-72,144,144),redraw);
-        sprite(context,'ingame_icon_notice.png',badge,redraw,false);
-        context.font='48px "Booster Rubik", sans-serif';context.fillText('+',badge.left+badge.width/2,y-64);
+        drawSprite(icon,rect(x-72,y-72,144,144));
+        drawSprite('ingame_icon_notice.png',badge,false);
+        context.font=`48px "${font}", sans-serif`;context.fillText('+',badge.left+badge.width/2,y-64);
       }
       if(showHits){
         context.strokeStyle='#ffe179';context.lineWidth=1.5/screen.scale;
@@ -106,5 +111,8 @@
     context.restore();
   }
 
-  window.UnityBoosterHUD={frame,camera,contains,at,draw,bannerHeight};
+  const captureAssets=['ingame_button_booster.png','ingame_icon_locked_booster.png','ingame_icon_notice.png',
+    ...buttons.map(button=>button.icon)].map(file=>assets+file);
+
+  window.UnityBoosterHUD={frame,camera,contains,at,draw,paint,bannerHeight,referenceHeight,referenceAspect,captureAssets};
 })();

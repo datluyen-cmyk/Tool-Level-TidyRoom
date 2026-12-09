@@ -14,6 +14,7 @@
    </div>
    <input id="search" aria-label="Tìm asset" placeholder="Tìm tên, mã hoặc nhóm…"><select aria-label="Nhóm đồ" id="groupFilter"><option value="">Tất cả nhóm</option></select>
   </div>
+  <button id="scanNewArt" type="button" hidden>Quét ảnh mới…</button>
   <div class="asset-list" id="assetList"></div>
   <div class="pager"><button id="assetPrev" aria-label="Trang asset trước">‹</button><small id="assetPage"></small><button id="assetNext" aria-label="Trang asset sau">›</button></div>
   <div id="resizeCatalog" class="sidebar-divider" role="separator" aria-label="Độ rộng catalog" aria-controls="assetList" aria-orientation="vertical" tabindex="0" title="Kéo để chỉnh độ rộng catalog"></div>
@@ -35,7 +36,7 @@
    </div>
    <div class="coordinate" id="coord">X 0 · Y 0</div><div id="modeTip" class="mode-tip" hidden></div><div id="finish" class="finish" hidden></div>
   </div>
- <footer class="workfoot"><span id="notice" role="status">Đang mở tool…</span><div id="solveReadout" class="solve-readout" hidden><span id="solveStatus" role="status"></span><button id="openLevelProgress" type="button" aria-haspopup="dialog" aria-controls="levelProgressDialog" aria-label="Xem Level Progress" aria-describedby="solveStatus" title="Xem Level Progress" hidden></button></div><button id="repairCurrentQueue" class="primary" type="button" aria-describedby="solveStatus" hidden>Sửa nhanh</button><span id="boxBalance" aria-live="polite" hidden></span><button id="trimBoxes" class="primary" type="button" hidden>Sửa nhanh hộp</button><span id="zoomText">100%</span><button id="openLevelCapture" type="button" title="Chụp ảnh bắt đầu và hoàn thành">Chụp 9:16…</button><button id="editHelp" title="Phím tắt và thao tác canvas">Phím tắt</button></footer>
+ <footer class="workfoot"><span id="notice" role="status">Đang mở tool…</span><div id="solveReadout" class="solve-readout" hidden><span id="solveStatus" role="status"></span><button id="openLevelProgress" type="button" aria-haspopup="dialog" aria-controls="levelProgressDialog" aria-label="Xem Level Progress" aria-describedby="solveStatus" title="Xem Level Progress" hidden></button></div><button id="repairCurrentQueue" class="primary" type="button" aria-describedby="solveStatus" hidden>Sửa nhanh</button><span id="boxBalance" aria-live="polite" hidden></span><button id="trimBoxes" class="primary" type="button" hidden>Sửa nhanh hộp</button><span id="zoomText">100%</span><button id="openLevelCapture" type="button" title="Chụp ảnh bắt đầu và hoàn thành">Chụp level…</button><button id="editHelp" title="Phím tắt và thao tác canvas">Phím tắt</button></footer>
  </section>
  <aside class="sidebar inspect" id="inspector">
   <div id="resizeInspector" class="sidebar-divider" role="separator" aria-label="Độ rộng bảng cấu hình" aria-controls="inspector" aria-orientation="vertical" tabindex="0" title="Kéo để chỉnh độ rộng bảng cấu hình"></div>
@@ -108,6 +109,21 @@
   </div>
  </aside>
 </main>
+<dialog id="newArtDialog" aria-labelledby="newArtTitle">
+ <div class="dialog-head"><h2 id="newArtTitle">Thêm ảnh mới vào catalog</h2><button type="button" data-close="newArtDialog" aria-label="Đóng">✕</button></div>
+ <div class="dialog-content">
+  <p class="generator-help" id="newArtHelp"></p>
+  <label class="stack">Ảnh chưa có trong catalog <select id="newArtFile"></select></label>
+  <img id="newArtThumb" alt="Ảnh đang chọn" width="160" height="160" style="object-fit:contain;max-width:100%;background:#8884">
+  <label class="stack">Tên hiển thị <input id="newArtName" maxlength="100"></label>
+  <label class="stack" id="newArtGroupLine">Nhóm hộp <select id="newArtGroup"></select></label>
+  <div class="inline flex-wrap">
+   <button id="addNewArt" class="primary" type="button">Thêm ảnh này</button>
+   <button id="addAllNewArt" type="button" title="Dùng tên file làm tên hiển thị, nhóm đoán theo tên file (không đoán được thì để Chưa gán nhóm)">Thêm tất cả</button>
+  </div>
+  <p id="newArtStatus" role="status" aria-live="polite"></p>
+ </div>
+</dialog>
 <dialog id="layerPicker" aria-labelledby="layerPickerTitle"><div class="dialog-head"><h2 id="layerPickerTitle">Đồ tại vị trí này</h2><button data-close="layerPicker" aria-label="Đóng">✕</button></div><div class="dialog-content" id="layerPickerRows"></div></dialog>
 <dialog id="editorHelp"><div class="dialog-head"><h2>Thao tác editor</h2><button data-close="editorHelp" aria-label="Đóng">✕</button></div>
  <div class="dialog-content editor-help">
@@ -144,9 +160,25 @@
 </dialog>
 <dialog id="reportDialog"><div class="dialog-head"><div><div class="overline">KẾT QUẢ</div><h2>Báo cáo chuyển level</h2></div><button data-close="reportDialog" aria-label="Đóng">✕</button></div><div class="dialog-content"><p id="reportSummary"></p><div id="reportRows"></div><button id="downloadReport">Tải báo cáo JSON</button></div></dialog>
 <dialog id="levelCaptureDialog" aria-labelledby="levelCaptureTitle">
- <div class="dialog-head"><h2 id="levelCaptureTitle">Chụp level 9:16</h2><button id="closeLevelCapture" type="button" data-close="levelCaptureDialog" aria-label="Đóng">✕</button></div>
+ <div class="dialog-head"><h2 id="levelCaptureTitle">Chụp level</h2><button id="closeLevelCapture" type="button" data-close="levelCaptureDialog" aria-label="Đóng">✕</button></div>
  <div class="dialog-content">
-  <p class="generator-help">Mỗi level có hai ảnh PNG 1080 × 1920. Ảnh Start có đồ và hộp đang mở. Ảnh Ending chỉ có nền.</p>
+  <div class="capture-options">
+   <label class="stack">Khung ảnh
+    <select id="levelCaptureFrame">
+     <option value="normal">Bình thường · Toàn bộ nền</option>
+     <option value="9x16" selected>9:16 · 1080 × 1920</option>
+     <option value="9x20">9:20 · 1080 × 2400</option>
+    </select>
+   </label>
+   <label class="stack">UI ảnh Start
+    <select id="levelCaptureHud">
+     <option value="none">Không UI</option>
+     <option value="basic" selected>Hộp và khay cơ bản</option>
+     <option value="full">Full UI Unity</option>
+    </select>
+   </label>
+  </div>
+  <p class="generator-help">Mỗi level có hai PNG cùng khung hình. Start có đồ vật và UI đã chọn. Ending chỉ có nền.</p>
   <div id="levelCaptureArt" class="inline flex-wrap" hidden>
    <button id="pickLevelCaptureArt" type="button">Chọn thư mục Art…</button>
    <small id="levelCaptureArtName"></small>

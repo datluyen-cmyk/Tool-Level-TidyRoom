@@ -5,7 +5,7 @@ const create=(tag,txt,cls)=>{const e=document.createElement(tag);if(txt!==undefi
 const btn=(label,fn,title)=>{const b=create('button',label);b.onclick=fn;if(title)b.title=title;return b};
 const option=(value,label)=>{const o=create('option',label);o.value=value;return o};
 const clone=obj=>structuredClone(obj);
-const inPalette=asset=>asset.palette || asset.tidy57Addon;
+const inPalette=asset=>asset.palette || asset.tidy57Addon || asset.family==='custom';
 const normalize=s=>s.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,'').replaceAll('đ','d');
 const slug=s=>normalize(s).replace(/[^a-z0-9_-]+/g,'-').replace(/^[-_]+|[-_]+$/g,'').slice(0,65)||'level';
 const gddUpdatedKey='roomsort-tidy57-gdd-updated-137';
@@ -165,6 +165,138 @@ function liveArtReadError(error){
   }
   return 'Không đọc được bộ art đang theo dõi. '+error.message;
 }
+// Ảnh hoàn toàn mới: quét thư mục Art, đăng ký vào catalog (tab Chưa dùng / Ảnh nền) rồi nhớ lại ở IndexedDB.
+const customArtKey='custom-art-v1';
+let customArt=[],newArtState=null,newArtObjectURL='';
+const newArtStatus=text=>{$('newArtStatus').textContent=text};
+const stripArtExtension=name=>name.replace(/\.[^.]+$/,'');
+const artSourceLabel=sources=>sources.map(s=>s==='New'?'Art mới':'Art gốc').join(' + ');
+async function saveCustomArt(){
+  try{
+    const db=await openStore;
+    db.transaction('draft','readwrite').objectStore('draft').put(customArt,customArtKey);
+  }catch{}
+}
+function guessGroupFrom(prefixGroups,fileName){
+  const stem=stripArtExtension(fileName).replace(/[_-]?\d+$/,'').toLowerCase();
+  return stem&&prefixGroups.get(stem)||0;
+}
+function buildPrefixGroups(){
+  const groups=new Map();
+  for(const a of catalog.items){
+    if(!a.group||a.family==='custom')continue;
+    const stem=String(a.id).replace(/[_-]?\d+$/,'').toLowerCase();
+    if(stem&&!groups.has(stem))groups.set(stem,a.group);
+  }
+  return groups;
+}
+async function scanCustomArt(){
+  const button=$('scanNewArt'),kind=assetTab==='bgTab'?'Rooms':'Items';
+  button.disabled=true;
+  try{
+    if(!liveArt||liveArtPermissionLost){
+      if(!window.showDirectoryPicker){say('Trình duyệt này chưa cho chọn thư mục Art. Hãy mở tool bằng Chrome hoặc Edge.');return;}
+      await connectLiveArt();
+    }
+    say('Đang quét thư mục Art để tìm ảnh mới…');
+    const found=await TidyLiveArt.listNew(liveArt.root,Offline.knownArtNames());
+    const candidates=found.filter(c=>c.kind===kind);
+    if(!candidates.length){
+      const other=found.length-candidates.length;
+      say(other
+        ?`Không có ${kind==='Items'?'vật phẩm':'ảnh nền'} mới. Có ${other} ảnh ${kind==='Items'?'nền':'vật phẩm'} mới, mở tab ${kind==='Items'?'Ảnh nền':'Chưa dùng'} để thêm.`
+        :'Không có ảnh mới nào trong thư mục Art. Chép ảnh vào Art/…/RoomSortOffline/Items (hoặc Rooms) rồi quét lại.');
+      return;
+    }
+    openNewArtDialog(kind,candidates);
+    say(`Tìm thấy ${candidates.length} ảnh mới.`);
+  }catch(error){
+    if(error.name!=='AbortError')say(liveArtReadError(error));
+  }finally{button.disabled=false;}
+}
+function openNewArtDialog(kind,candidates){
+  const isItems=kind==='Items';
+  newArtState={kind,candidates,prefixGroups:isItems?buildPrefixGroups():null,token:0};
+  $('newArtTitle').textContent=isItems?'Thêm vật phẩm mới vào catalog':'Thêm ảnh nền mới vào catalog';
+  $('newArtGroupLine').hidden=!isItems;
+  $('newArtGroup').replaceChildren(...[...groupNames].sort(([a,x],[b,y])=>a===0?-1:b===0?1:x.localeCompare(y,'vi'))
+    .map(([id,name])=>option(id,`${name} · ${id}`)));
+  newArtStatus('');
+  renderNewArtDialog();
+  $('newArtDialog').showModal();
+}
+function renderNewArtDialog(){
+  const {candidates,kind}=newArtState,empty=!candidates.length,isItems=kind==='Items';
+  $('newArtFile').replaceChildren(...candidates.map((c,i)=>option(i,`${c.name} · ${artSourceLabel(c.sources)}`)));
+  for(const id of ['newArtFile','newArtName','newArtGroup','addNewArt','addAllNewArt'])$(id).disabled=empty;
+  $('newArtHelp').textContent=empty?'Đã thêm hết ảnh mới.':
+    `${candidates.length} ảnh ${isItems?'vật phẩm':'nền'} trong thư mục Art chưa có trong catalog. Thêm xong ảnh nằm ở tab ${isItems?'Chưa dùng':'Ảnh nền'}, kéo vào level như ảnh thường.`;
+  if(empty){$('newArtThumb').removeAttribute('src');$('newArtName').value='';return;}
+  void showNewArtCandidate();
+}
+async function showNewArtCandidate(){
+  const candidate=newArtState?.candidates[+$('newArtFile').value];
+  if(!candidate)return;
+  const token=++newArtState.token;
+  $('newArtName').value=stripArtExtension(candidate.name);
+  if(newArtState.kind==='Items')$('newArtGroup').value=String(guessGroupFrom(newArtState.prefixGroups,candidate.name));
+  try{
+    const file=await candidate.handles[candidate.sources.includes('New')?'New':'Original'].getFile();
+    if(token!==newArtState.token)return;
+    URL.revokeObjectURL(newArtObjectURL);
+    newArtObjectURL=URL.createObjectURL(file);
+    $('newArtThumb').src=newArtObjectURL;
+  }catch(error){newArtStatus(liveArtReadError(error));}
+}
+async function registerNewArt(candidate,name,group){
+  const isItems=candidate.kind==='Items';
+  const file=await candidate.handles[candidate.sources.includes('New')?'New':'Original'].getFile();
+  const row={
+    path:`Art/RoomSortOffline/${candidate.kind}/${candidate.name}`,id:stripArtExtension(candidate.name),family:'custom',
+    ...(isItems&&{group}),label:isItems?(groupNames.get(group)??`Nhóm ${group}`):name,displayName:name,
+    ...await TidyLiveArt.measure(file,isItems),sources:[...candidate.sources],
+  };
+  Offline.addLocalArt(row);
+  if(isItems)assetLookup.set(row.path,row);
+  customArt.push(row);
+  return row;
+}
+function afterNewArtAdded(){
+  newArtState.token++;
+  void saveCustomArt();
+  drawPalette(true);
+  renderNewArtDialog();
+}
+async function addSelectedNewArt(){
+  const index=+$('newArtFile').value,candidate=newArtState?.candidates[index],name=$('newArtName').value.trim();
+  if(!candidate)return;
+  if(!name){newArtStatus('Nhập tên hiển thị trước khi thêm.');return;}
+  $('addNewArt').disabled=true;
+  try{
+    await registerNewArt(candidate,name,+$('newArtGroup').value||0);
+    newArtState.candidates.splice(index,1);
+    afterNewArtAdded();
+    newArtStatus(`Đã thêm “${name}”.`);
+  }catch(error){
+    newArtStatus(error.message);
+    $('addNewArt').disabled=false;
+  }
+}
+async function addAllNewArt(){
+  const pending=[...newArtState.candidates],failed=[];
+  let added=0;
+  for(const id of ['addNewArt','addAllNewArt'])$(id).disabled=true;
+  for(const candidate of pending){
+    try{
+      await registerNewArt(candidate,stripArtExtension(candidate.name),
+        newArtState.kind==='Items'?guessGroupFrom(newArtState.prefixGroups,candidate.name):0);
+      newArtState.candidates.splice(newArtState.candidates.indexOf(candidate),1);
+      added++;
+    }catch(error){failed.push(`${candidate.name}: ${error.message}`);}
+  }
+  afterNewArtAdded();
+  newArtStatus(`Đã thêm ${added} ảnh.${failed.length?` Bỏ qua ${failed.length}: ${failed.slice(0,3).join('; ')}`:''}`);
+}
 async function preflightLiveArt(docs,mode=previewArtChoice){
   if(liveArtPermissionLost)return 'Bấm Nạp lại ảnh để tiếp tục theo dõi thay đổi trong thư mục Art.';
   if(!liveArt)return;
@@ -319,6 +451,7 @@ function drawPalette(reset=false){
     $(id).classList.toggle('active',active);
     $(id).setAttribute('aria-pressed',String(active));
   }
+  $('scanNewArt').hidden=!['unusedTab','bgTab'].includes(assetTab);
   const byLevel=assetTab==='levelAssetsTab';
   $('assetLevelFilters').hidden=!byLevel;
   const selectedLevel=byLevel?assetLevelPack?.levels[Number($('assetLevelNumber').value)]:null;
@@ -4332,6 +4465,11 @@ function bind(){
   document.addEventListener('visibilitychange',()=>{rescheduleBatchScan();void watchLiveArt();});
   window.addEventListener('focus',watchLiveArt);
   setInterval(watchLiveArt,12_000);
+  $('scanNewArt').onclick=scanCustomArt;
+  $('newArtFile').onchange=showNewArtCandidate;
+  $('addNewArt').onclick=addSelectedNewArt;
+  $('addAllNewArt').onclick=addAllNewArt;
+  $('newArtDialog').onclose=()=>{URL.revokeObjectURL(newArtObjectURL);newArtObjectURL='';};
   refreshArtButton();
   $('toggleTheme').onclick=()=>{
     const dark=document.documentElement.dataset.theme!=='dark';
@@ -4912,6 +5050,8 @@ function renderLevelCapture(){
   $('levelCaptureArtName').textContent=artFolder?'Đang dùng '+artFolder:'Cấp quyền đọc Art để lưu PNG khi mở tool offline.';
   $('closeLevelCapture').disabled=busy;
   $('pickLevelCaptureArt').disabled=busy;
+  $('levelCaptureFrame').disabled=busy;
+  $('levelCaptureHud').disabled=busy;
   $('captureCurrentLevel').disabled=busy||!level||local&&!artFolder;
   $('captureAllLevels').disabled=busy||!total||local&&!artFolder;
   $('captureAllLevels').textContent=total?`Chụp tất cả level (${total})`:'Chụp tất cả level';
@@ -4956,7 +5096,7 @@ function useLevelCaptureArtFiles(event){
   const byPath=new Map();
   for(const file of files){
     const parts=file.webkitRelativePath.split('/'),art=parts.indexOf('Art');
-    if(art<0||!['New','Original'].includes(parts[art+1]))continue;
+    if(art<0||!['New','Original','BoosterHUD','UnityBoxHUD'].includes(parts[art+1]))continue;
     byPath.set(parts.slice(art+1).join('/'),file);
   }
   if(!byPath.size){levelCaptureMessage('Chọn thư mục Art của tool, nơi có cả New và Original.',true);return;}
@@ -4989,18 +5129,24 @@ async function exportLevelCaptures(all){
   const docs=all?batch.levels:[level];
   const mode=all?previewArtChoice:activeArtSource();
   const first=all?1:batchPos>=0?batchPos+1:boosterLevelNumber();
-  const name=all?`Level_9x16_${docs.length}_man.zip`:`Level_${first}_9x16.zip`;
+  const format=$('levelCaptureFrame').value,hud=$('levelCaptureHud').value;
+  const suffix=hud==='basic'?format:`${format}_${hud==='full'?'FullUI':'NoUI'}`;
+  const name=all?`Level_${suffix}_${docs.length}_man.zip`:`Level_${first}_${suffix}.zip`;
+  const banner=showBoosterBanner;
   const job=levelCaptureJob={cancelled:false};
   const progress=$('levelCaptureProgress'),zip=new JSZip(),failed=[];
   progress.hidden=false;progress.max=docs.length;progress.value=0;
   renderLevelCapture();
+  let hudArt;
   try{
+    levelCaptureMessage('Đang chuẩn bị ảnh…');
+    hudArt=await TidyLevelCapture.loadHud(hud,read);
     for(const [index,doc] of docs.entries()){
       if(job.cancelled)break;
       const number=first+index;
       levelCaptureMessage(`Đang chụp level ${number} · ${index+1}/${docs.length} · ${mode==='new'?'Art mới':'Art gốc'}`);
       try{
-        const {start,ending}=await TidyLevelCapture.takePair(doc,mode,read);
+        const {start,ending}=await TidyLevelCapture.takePair(doc,mode,read,{format,hud,hudArt,number,banner});
         if(job.cancelled)break;
         zip.file(`Level_${number}_Start.png`,start);
         zip.file(`Level_${number}_Ending.png`,ending);
@@ -5026,6 +5172,7 @@ async function exportLevelCaptures(all){
       ?'Chọn lại thư mục Art để cấp quyền đọc ảnh.':error.message;
     levelCaptureMessage(message,true);
   }finally{
+    hudArt?.release();
     levelCaptureJob=null;
     renderLevelCapture();
     rescheduleBatchScan();
@@ -5151,6 +5298,10 @@ async function initialize(){
   try{setCoverageRule(localStorage.getItem(coveragePreference));}catch{}
   await Promise.all([UnityCoverage.load(),Offline.loadPreviewMasks().catch(()=>{})]);
   catalog=Offline.catalog;
+  const storedArt=await readDraft(customArtKey).catch(()=>null);
+  customArt=(Array.isArray(storedArt)?storedArt:[]).filter(row=>{
+    try{Offline.addLocalArt(row);return true;}catch{return false;}
+  });
   assetLookup=new Map(catalog.items.map(a=>[a.path,a]));
   groupNames=new Map(catalog.items.filter(a=>a.group!==null).map(a=>[a.group,a.label]));
   for(const [id,name] of Object.entries(catalog.roomGroups))groupNames.set(+id,name);
