@@ -1,6 +1,11 @@
 const TidyGenerator = (() => {
   const {Playtest, fitsBackground, ROUND, check} = TidyGame;
-  const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  // requestAnimationFrame stops in a hidden tab; fall back to a task so generation keeps running.
+  const nextFrame = () => new Promise(resolve => {
+    requestAnimationFrame(() => resolve());
+    if (document.hidden) TidySolvable.yieldToBrowser().then(resolve);
+    else setTimeout(resolve, 100);
+  });
 
   async function prepareBoard(level, masks) {
     const board = new Playtest(level, masks);
@@ -523,6 +528,6 @@ const TidyGenerator = (() => {
       draped:placements.length-quota.length,threshold};
   }
 
-  return {boxesFromLayout, polygonValid, scatter, learnLayout, synthesize, toWorld, edgeFrame, edgePose,
+  return {boxesFromLayout, takeOrder, polygonValid, scatter, learnLayout, synthesize, toWorld, edgeFrame, edgePose,
     verifyRoute, verifyPlaytestRoute};
 })();

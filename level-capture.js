@@ -49,7 +49,7 @@ const TidyLevelCapture=(()=>{
   }
 
   async function readImage(asset,mode,read){
-    const urls=new Set([Offline.artURL(asset,mode),Offline.artURL(asset,'original')]);
+    const urls=Offline.artURLs(asset,mode);
     for(const url of urls){
       const file=await read(url);
       if(!file)continue;

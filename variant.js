@@ -1,7 +1,12 @@
 const TidyVariant = (() => {
   const {sorted, Playtest, stackLayers, layoutKey, reorderSourceGeometry, fitsBackground} = TidyGame;
-  const {solveTrials,sampleRoutes,bestRoute,betterProof,refineWinningRoute,probeWinningRoute}=TidySolvable;
-  const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  const {sampleRoutes,bestRoute,betterProof,refineWinningRoute,probeWinningRoute}=TidySolvable;
+  // requestAnimationFrame stops in a hidden tab; fall back to a task so a search keeps running.
+  const nextFrame = () => new Promise(resolve => {
+    requestAnimationFrame(() => resolve());
+    if (document.hidden) TidySolvable.yieldToBrowser().then(resolve);
+    else setTimeout(resolve, 100);
+  });
   const boxId = box => `${box.group}:${box.count}`;
   const queue = boxes => {
     const ids=boxes.map(boxId);
@@ -16,7 +21,8 @@ const TidyVariant = (() => {
       if(index<0)changes++;
       else opening.splice(index,1);
     }
-    for(let i=2;i<after.length;i++)if(boxId(before[i])!==boxId(after[i]))changes++;
+    for(let i=2;i<Math.max(before.length,after.length);i++)
+      if(!before[i]||!after[i]||boxId(before[i])!==boxId(after[i]))changes++;
     return changes;
   }
   const signature = level => JSON.stringify([layoutKey(level.items), sorted(level.items).map(i => i.group), queue(level.boxes)]);
@@ -402,47 +408,82 @@ const TidyVariant = (() => {
     }
     return null;
   }
-  const casualTrials=[41,42,43,44].map(seed=>({policy:'casual',seed}));
-  const extraTrials=['casual','visible','chain','branch'].flatMap(policy=>
-    [91,257,521,4031].map(seed=>({policy,seed})));
-  const difficultyVersion=2;
+  // Difficulty v3. A ladder of player models, from careless to expert, each played on 8 seeds.
+  // The random "casual" bot is left out: it almost never wins, so it adds no signal.
+  const skillLadder=[
+    {policy:'visible',mistake:.1},{policy:'visible'},{policy:'chain',mistake:.15},{policy:'chain',mistake:.05},
+    {policy:'chain'},{policy:'branch',mistake:.05},{policy:'branch'},
+  ];
+  const ladderSeeds=Array.from({length:8},(_,i)=>1000+i*7919);
+  // Two panels on disjoint seeds, so the variant search can see whether a change holds on both.
+  const ladderPanels=[ladderSeeds.slice(0,4),ladderSeeds.slice(4)].map(seeds=>
+    skillLadder.flatMap(player=>seeds.map(seed=>({...player,seed}))));
+  // 4: meanPeak counts winning runs only (the score itself is unchanged from 3).
+  const difficultyVersion=4;
+  const difficultyWeights={loss:40,early:15,slack:30,peak:15};
+  // Fixed cut-offs so a tier means the same thing in every pack. On the 137-level GDD pack they
+  // give about 10% Super Hard and 15% Hard, close to the Normal/Hard/Super Hard mix of Tidy Room 57.
+  // Super Hard: the expert bot wins about 1 run in 20 and a route needs a nearly full tray.
+  // Hard: the expert bot wins about 1 in 7. Easy: the expert bot almost always wins.
+  const difficultyTiers=[
+    {min:88,key:'super-hard',label:'Rất khó',name:'Super Hard'},
+    {min:80,key:'hard',label:'Khó',name:'Hard'},
+    {min:45,key:'normal',label:'Thường',name:'Normal'},
+    {min:-Infinity,key:'easy',label:'Dễ',name:'Easy'},
+  ];
+  const difficultyTier=score=>Number.isFinite(score)?difficultyTiers.find(tier=>score>=tier.min):null;
+
+  function ladderScore(bot,runs,slack){
+    let loss=0,early=0,peak=0;
+    for(const run of runs){
+      loss+=Number(!run.won);
+      // Losing with most of the room left counts more than losing near the end.
+      if(!run.won)early+=1-run.picked/bot.groups.length;
+      peak+=run.peak/bot.capacity;
+    }
+    const n=Math.max(1,runs.length),w=difficultyWeights;
+    // Slack is 1.2 when no route is known, so an unsolvable layout could pass 100.
+    return Math.min(100,w.loss*loss/n+w.early*early/n+w.slack*slack+w.peak*peak/n);
+  }
+
+  // Mean tray peak of the winning runs: how full the tray gets when a player clears the room.
+  // Losing runs always end on a full tray, so they are left out. Null when no run wins.
+  function winningMeanPeak(runs){
+    let sum=0,wins=0;
+    for(const run of runs)if(run.won){sum+=run.peak;wins++;}
+    return wins?sum/wins:null;
+  }
 
   function measureDifficulty(sample,proof=sample.selected?.proof){
-    const {bot,runs}=sample,size=bot.groups.length;
-    // Measure sustained tray occupancy on each route, including routes that finish.
-    const samples=sample.pressure??=[runs.concat(casualTrials.map(trial=>bot.run(trial))),
-      extraTrials.map(trial=>bot.run(trial))];
-    let won=0,peak=0,trials=0,tray=0,holding=0,crowded=0;
-    const panels=samples.map(panel=>{
-      let sum=0,panelPeak=0;
-      for(const run of panel){
-        const moves=Math.max(1,run.path.length);
-        const meanTray=run.trayLoad/moves;
-        const pressure=22*Math.min(1,meanTray/(bot.capacity/2))+
-          16*Math.min(1,run.crowdedRun/24)+8*Math.min(1,run.holdingRun/80)+6*run.crowdedTurns/moves;
-        sum+=18*Number(!run.won)+12*(1-run.picked/size)+10*run.peak/bot.capacity+pressure;
-        tray+=meanTray;
-        holding+=run.holdingRun;
-        crowded+=run.crowdedRun;
-        won+=Number(run.won);
-        panelPeak+=run.peak;
-      }
-      peak+=panelPeak;
-      trials+=panel.length;
-      return sum/panel.length+8*(proof?.peak??panelPeak/panel.length)/bot.capacity;
-    });
-    const score=panels.reduce((a,b)=>a+b,0)/panels.length;
-    return {score:Math.round(score*10)/10,won,trials,meanPeak:Math.round(10*peak/trials)/10,
+    const {bot}=sample;
+    const panels=sample.ladder??=ladderPanels.map(trials=>trials.map(trial=>bot.run(trial)));
+    const runs=panels.flat();
+    // Fewest tray slots a known route needs: the verified proof, or a winning bot run that used fewer.
+    let best=proof?.peak??Infinity;
+    for(const run of runs)if(run.won)best=Math.min(best,run.peak);
+    const slack=best===Infinity?1.2:best/bot.capacity;
+    const panelScores=panels.map(panel=>Math.round(10*ladderScore(bot,panel,slack))/10);
+    const score=Math.round(10*ladderScore(bot,runs,slack))/10;
+    let won=0,tray=0,holding=0,crowded=0;
+    for(const run of runs){
+      won+=Number(run.won);
+      tray+=run.trayLoad/Math.max(1,run.path.length);
+      holding+=run.holdingRun;
+      crowded+=run.crowdedRun;
+    }
+    const trials=runs.length;
+    // With no winning run, the verified route stands in as the one known win.
+    const meanPeak=winningMeanPeak(runs)??proof?.peak??null;
+    return {score,tier:difficultyTier(score)?.key,won,trials,meanPeak:meanPeak===null?null:Math.round(10*meanPeak)/10,
       meanTray:Math.round(100*tray/trials)/100,meanHoldingRun:Math.round(holding/trials),meanCrowdedRun:Math.round(crowded/trials),
-      winningPeak:proof?.peak??null,winningWaits:proof?.waits??null,panels};
+      bestPeak:best===Infinity?null:best,winningPeak:proof?.peak??null,winningWaits:proof?.waits??null,panels:panelScores};
   }
 
   async function scorePlaytest(board,proof,analysis,isCurrent=()=>true){
     const bot=analysis?.model??TidyBot.fromPlaytest(board);
-    const sampled=analysis?.runs?.length===solveTrials.length?analysis.runs:[];
-    const pressure=[];
-    for(const trials of [sampled.length?casualTrials:[...solveTrials,...casualTrials],extraTrials]){
-      const runs=pressure.length?[]:[...sampled];
+    const ladder=[];
+    for(const trials of ladderPanels){
+      const runs=[];
       for(const [index,trial] of trials.entries()){
         if(index%4===0){
           await TidySolvable.yieldToBrowser();
@@ -450,9 +491,9 @@ const TidyVariant = (() => {
         }
         runs.push(bot.run(trial));
       }
-      pressure.push(runs);
+      ladder.push(runs);
     }
-    return measureDifficulty({bot,pressure},proof);
+    return measureDifficulty({bot,ladder},proof);
   }
 
   function guidedRoute(bot,guide,weight){
@@ -469,14 +510,30 @@ const TidyVariant = (() => {
     return bot.won(state)?path:null;
   }
 
+  // How far the bots' mean tray peak falls short of the requested direction, in tray slots.
+  // Harder needs +0.2 slots (or half the room left below a full tray); easier the mirror image.
+  // Takes two measurements. With under 3 wins on either side the mean is the checked route's
+  // peak or a few runs' noise, so it sets no requirement.
+  const meanPeakStep=.2,meanPeakSame=.3,meanPeakWins=3;
+  function meanPeakShortfall(target,baseline,measured,capacity=5){
+    const before=baseline.meanPeak,after=measured.meanPeak;
+    if(before==null||after==null||Math.min(baseline.won,measured.won)<meanPeakWins)return 0;
+    const change=Math.round(10*(after-before))/10;
+    if(target==='harder')return Math.max(0,Math.min(meanPeakStep,(capacity-before)/2)-change);
+    if(target==='easier')return Math.max(0,Math.min(meanPeakStep,before/2)+change);
+    return Math.max(0,Math.abs(change)-meanPeakSame);
+  }
+
   function difficultyDistance(target,{baseline,measured,delta}){
-    const winChange=measured.won-baseline.won;
+    // Win thresholds below were tuned for 32 bot runs.
+    const winChange=(measured.won-baseline.won)*32/Math.max(1,measured.trials);
     const panels=measured.panels.map((value,i)=>value-baseline.panels[i]);
     const peakChange=baseline.winningPeak===null||measured.winningPeak===null?0:measured.winningPeak-baseline.winningPeak;
-    if(target==='harder')return Math.max(0,3-delta,-2-Math.min(...panels))+Math.max(0,winChange-4)+4*Math.max(0,-peakChange);
-    if(target==='easier')return Math.max(0,3+delta,Math.max(...panels)-2)+Math.max(0,-winChange-4)+4*Math.max(0,peakChange);
+    const meanPeak=10*meanPeakShortfall(target,baseline,measured);
+    if(target==='harder')return Math.max(0,3-delta,-2-Math.min(...panels))+Math.max(0,winChange-4)+4*Math.max(0,-peakChange)+meanPeak;
+    if(target==='easier')return Math.max(0,3+delta,Math.max(...panels)-2)+Math.max(0,-winChange-4)+4*Math.max(0,peakChange)+meanPeak;
     return Math.max(0,Math.abs(delta)-7,...panels.map(value=>Math.abs(value)-9))+Math.max(0,Math.abs(winChange)-8)+
-      4*Math.max(0,Math.abs(peakChange)-1);
+      4*Math.max(0,Math.abs(peakChange)-1)+meanPeak;
   }
 
   // Choose the next existing box when a slot opens, using the current room and tray.
@@ -591,6 +648,131 @@ const TidyVariant = (() => {
       const positions=turns.get(box.group);
       return {box,turn:positions[from]+weight*(positions[to]-positions[from])};
     }).sort((a,b)=>a.turn-b.turn).map(({box})=>box);
+  }
+
+  // Cut each group's items into boxes of minBox..maxBox in the order a route picks them up.
+  // Items keep their places; only box sizes, the number of boxes and their order change.
+  // A box costs the turns it stays open (its span) plus boxCost, so a higher boxCost
+  // gives fewer, larger boxes. Returns null when a group cannot be cut into such boxes.
+  // sizeWeight adds that many turns per item a box differs from the group's usual size in the
+  // original queue, so the new boxes keep sizes close to the original ones.
+  function resplitQueue(boxes,groups,path,{minBox=3,maxBox,boxLimit,boxCost=0,sizeWeight=0,capacity=5,width=24,anchor=null}){
+    const turns=new Map();
+    for(const [turn,uid] of path.entries()){
+      const group=groups[uid];
+      if(!turns.has(group))turns.set(group,[]);
+      turns.get(group).push(turn);
+    }
+    const template=new Map(boxes.map(box=>[box.group,box])),usual=new Map();
+    for(const box of boxes){
+      const entry=usual.get(box.group)??{total:0,count:0};
+      entry.total+=box.count;entry.count++;
+      usual.set(box.group,entry);
+    }
+    const plans=[];
+    for(const [group,positions] of turns){
+      const n=positions.length,low=Math.min(minBox,n),high=Math.max(low,maxBox);
+      const {total=n,count=1}=usual.get(group)??{},typical=total/count;
+      // best[k][i]: cheapest cut of the first i items into k boxes.
+      const best=[[0,...Array(n).fill(Infinity)]],from=[[]];
+      const byCount=[];
+      for(let k=1;k<=Math.floor(n/low);k++){
+        best[k]=Array(n+1).fill(Infinity);from[k]=[];
+        for(let i=low;i<=n;i++)for(let size=low;size<=Math.min(high,i);size++){
+          const cost=best[k-1][i-size]+positions[i-1]-positions[i-size]+sizeWeight*Math.abs(size-typical);
+          if(cost<best[k][i]){best[k][i]=cost;from[k][i]=size;}
+        }
+        if(best[k][n]<Infinity)byCount.push({k,cost:best[k][n]});
+      }
+      if(!byCount.length)return null;
+      const cuts=k=>{
+        const sizes=[];
+        for(let i=n;k>0;k--){const size=from[k][i];sizes.unshift(size);i-=size;}
+        return sizes;
+      };
+      plans.push({group,positions,byCount,cuts});
+    }
+    // Pick a box count per group: cheapest total within boxLimit.
+    let states=new Map([[0,{cost:0,picks:[]}]]);
+    for(const plan of plans){
+      const next=new Map();
+      for(const [total,state] of states)for(const {k,cost} of plan.byCount){
+        if(total+k>boxLimit)continue;
+        const value=state.cost+cost+boxCost*k,seen=next.get(total+k);
+        if(!seen||value<seen.cost)next.set(total+k,{cost:value,picks:[...state.picks,k]});
+      }
+      if(!next.size)return null;
+      states=next;
+    }
+    const {picks}=[...states.values()].sort((a,b)=>a.cost-b.cost)[0];
+    const ids=plans.map(plan=>plan.group),cuts=plans.map((plan,p)=>plan.cuts(picks[p]));
+    // With an anchor, order boxes by when the route reaches them (0: first item, 1: last item).
+    // Bots tend to find these queues easy, though the route itself may need a fuller tray.
+    if(anchor!==null){
+      const placed=[];
+      for(const [g,plan] of plans.entries()){
+        let start=0;
+        for(const count of cuts[g]){
+          const first=plan.positions[start],last=plan.positions[start+count-1];
+          placed.push({box:{...template.get(ids[g]),count},turn:first+anchor*(last-first)});
+          start+=count;
+        }
+      }
+      return placed.sort((a,b)=>a.turn-b.turn).map(({box})=>box);
+    }
+    const index=new Map(ids.map((group,i)=>[group,i])),route=path.map(uid=>index.get(groups[uid]));
+    // A group whose remaining items all wait in the tray counts as due now.
+    const nextTurn=(g,turn)=>plans[g].positions.find(value=>value>=turn)??turn;
+    // Replay the route with two open boxes. Each time a slot frees, branch on the three most
+    // promising next boxes and keep the queues whose tray stays lowest, so the queue matches
+    // what the game opens and the route stays playable.
+    const open=(state,slot,turn)=>{
+      const other=state.slots[1-slot]?.g,choices=[];
+      for(let g=0;g<ids.length;g++){
+        if(state.used[g]===cuts[g].length)continue;
+        const held=state.tray[g];
+        choices.push({g,score:held*50-(nextTurn(g,turn)-turn)-(g===other&&held<cuts[g][state.used[g]]?40:0)});
+      }
+      if(!choices.length){
+        const done={...state,slots:[...state.slots]};
+        done.slots[slot]=null;
+        return [done];
+      }
+      const result=[];
+      for(const {g} of choices.sort((a,b)=>b.score-a.score).slice(0,3)){
+        const next={...state,slots:[...state.slots],tray:[...state.tray],used:[...state.used]};
+        const count=cuts[g][next.used[g]++],settled=Math.min(next.tray[g],count);
+        next.tray[g]-=settled;next.size-=settled;
+        next.queue={box:{...template.get(ids[g]),count},previous:state.queue};
+        if(settled<count){next.slots[slot]={g,left:count-settled};result.push(next);}
+        else result.push(...open(next,slot,turn));
+      }
+      return result;
+    };
+    const empty={slots:[null,null],tray:ids.map(()=>0),used:ids.map(()=>0),size:0,peak:0,queue:null};
+    let beam=open(empty,0,0).flatMap(state=>open(state,1,0));
+    for(const [turn,g] of route.entries()){
+      const next=[];
+      for(const state of beam){
+        const slot=state.slots.findIndex(box=>box?.g===g);
+        if(slot<0){
+          const held={...state,tray:[...state.tray],size:state.size+1};
+          held.tray[g]++;
+          held.peak=Math.max(held.peak,held.size);
+          if(held.size<=capacity)next.push(held);
+          continue;
+        }
+        const filled={...state,slots:[...state.slots]};
+        filled.slots[slot]={g,left:state.slots[slot].left-1};
+        if(filled.slots[slot].left)next.push(filled);
+        else next.push(...open(filled,slot,turn+1));
+      }
+      if(!next.length)return null;
+      beam=next.sort((a,b)=>a.peak-b.peak||a.size-b.size).slice(0,width);
+    }
+    const result=[];
+    for(let link=beam[0].queue;link;link=link.previous)result.unshift(link.box);
+    return result;
   }
 
   function moveQueuedBox(boxes,from,to){
@@ -737,6 +919,56 @@ const TidyVariant = (() => {
     return isCurrent()?searchBoxQueue(model,candidate,isCurrent,deadline):null;
   }
 
+  // Box-queue variants target the v3 score directly. "harder" and "easier" move the level into the
+  // neighbouring tier (Normal → Hard, Hard → Super Hard, and back) by at least minStep points.
+  // If that tier is out of reach, a change of at least fallbackStep points still counts.
+  // "same" stays in its tier within 6 points.
+  const minStep=5,fallbackStep=10;
+  function difficultyGoal(direction,score){
+    const index=difficultyTiers.findIndex(tier=>score>=tier.min);
+    const band=i=>({low:i===difficultyTiers.length-1?-Infinity:difficultyTiers[i].min,
+      high:i===0?100:difficultyTiers[i-1].min-.1,tier:difficultyTiers[i]});
+    if(direction==='harder'){
+      if(score>100-minStep)return null;
+      if(index>0){
+        const goal=band(index-1),low=Math.max(goal.low,score+minStep);
+        return {...goal,low,prefer:Math.min((low+goal.high)/2,low+4)};
+      }
+      return {low:score+minStep,high:100,prefer:Math.min(100,score+8),tier:difficultyTiers[index],within:true};
+    }
+    if(direction==='easier'){
+      if(score<minStep+1)return null;
+      if(index<difficultyTiers.length-1){
+        const goal=band(index+1),high=Math.min(goal.high,score-minStep);
+        return {...goal,high,prefer:goal.low===-Infinity?high-4:Math.max((goal.low+high)/2,high-4)};
+      }
+      return {low:-Infinity,high:score-minStep,prefer:Math.max(0,score-8),tier:difficultyTiers[index],within:true};
+    }
+    const own=band(index);
+    return {low:Math.max(own.low,score-6),high:Math.min(own.high,score+6),prefer:score,tier:own.tier,within:true};
+  }
+  const goalGap=(score,goal)=>score<goal.low?goal.low-score:score>goal.high?score-goal.high:0;
+  const goalRange=goal=>goal.low===-Infinity?`dưới ${Math.ceil(goal.high)}`:`${Math.ceil(goal.low)}–${Math.floor(goal.high)}`;
+  // A few cheap runs to rank many queues before the full ladder. Seeds differ from the ladder's.
+  const screenTrials=[{policy:'visible',seed:41},{policy:'visible',mistake:.1,seed:42},
+    {policy:'chain',seed:41},{policy:'chain',mistake:.05,seed:42}];
+  // Seeds the search never ranks on, to check that a chosen queue was not a lucky pick.
+  const holdoutTrials=skillLadder.flatMap(player=>Array.from({length:8},(_,i)=>({...player,seed:4000+i*6151})));
+
+  async function playTrials(bot,trials,until,stopped){
+    const runs=[];
+    let yieldAt=performance.now()+20;
+    for(const trial of trials){
+      if(performance.now()>=yieldAt){
+        await TidySolvable.yieldToBrowser();
+        if(stopped()||performance.now()>=until)return null;
+        yieldAt=performance.now()+20;
+      }
+      runs.push(bot.run(trial));
+    }
+    return runs;
+  }
+
   async function changeQueue(source,masks,board,sourceSample,originalCheck,options){
     const {difficulty,budget,deadline,boxSwaps,minBoxChanges,tried,report,stopped,random,onBaseline}=options;
     const verify=(doc,path)=>{
@@ -748,136 +980,233 @@ const TidyVariant = (() => {
       while(!step.done){
         const now=performance.now();
         if(stopped()||now>=until)return null;
-        if(now>=yieldAt){await nextFrame();yieldAt=performance.now()+20;}
+        if(now>=yieldAt){await TidySolvable.yieldToBrowser();yieldAt=performance.now()+20;}
         step=search.next();
       }
       return step.value;
     };
-    const within=async(entry,limit)=>{
-      if(limit<0)return {exhausted:true};
-      const candidate=new Playtest(entry.doc,masks);
-      candidate.cache=board.cache;
-      const {selected,exhausted}=await probeWinningRoute(candidate,entry.bot,limit,Infinity,
-        Math.min(deadline,performance.now()+budget.time*.04),()=>!stopped(),budget.width*900);
-      return {clear:selected?{path:selected.route.path,...selected.proof}:null,exhausted};
-    };
-    const seek=async entry=>{
-      const search=entry.bot.searchRoute({width:budget.width,fanOut:budget.fanOut});
-      const result=await runSearch(search,Math.min(deadline,performance.now()+budget.time*.12));
-      return verify(entry.doc,result?.path);
-    };
-    const {bot}=sourceSample,{selected,minimumPeak}=originalCheck;
-    const original={doc:source,bot,clear:selected?{path:selected.route.path,...selected.proof}:null,minimum:minimumPeak};
-    const fullLimit=source.rule==='strict'?4:5;
-    if(!original.clear)return {reason:'Chưa xác minh được đường thắng của màn gốc để so độ khó và đỉnh khay.'};
-    const originalPeak=original.clear.peak;
-    const baseline=measureDifficulty(sourceSample,original.clear);
+    const {bot}=sourceSample,{selected}=originalCheck;
+    const original=selected?{path:selected.route.path,...selected.proof}:null;
+    if(!original)return {reason:'Chưa xác minh được đường thắng của màn gốc để so độ khó.'};
+    const baseline=measureDifficulty(sourceSample,original);
     onBaseline?.(selected,baseline);
-    original.minimum ||= originalPeak===0;
-    if((difficulty==='easier'&&originalPeak===0)||(difficulty==='harder'&&original.minimum&&originalPeak===fullLimit))
-      return {reason:`Đường thắng của màn gốc đã ở đỉnh khay ${originalPeak}/5. Không còn mức ${difficulty==='easier'?'thấp':'cao'} hơn theo luật này.`};
-    if(difficulty==='harder'&&originalPeak===fullLimit)
-      return {reason:`Đường thắng thấp nhất tìm được của màn gốc đã dùng ${fullLimit}/5 ô. Chưa xác nhận được mức tăng; thử chế độ tìm kỹ hơn.`};
+    const goal=difficultyGoal(difficulty,baseline.score);
+    if(!goal)return {reason:`Điểm khó của màn gốc là ${baseline.score}/100. Không còn chỗ để ${difficulty==='easier'?'giảm':'tăng'} thêm rõ rệt.`};
+    const fullLimit=source.rule==='strict'?4:5;
+    const slackOf=(model,runs,peak)=>{
+      let best=peak??Infinity;
+      for(const run of runs)if(run.won)best=Math.min(best,run.peak);
+      return best===Infinity?1.2:best/model.capacity;
+    };
 
-    const proposals=queueProposals(source.boxes,minBoxChanges,boxSwaps,budget.layouts*4,random);
-    const candidates=[];
+    // 1. Screen many queues with cheap runs and rank them by how close they land to the goal.
+    const screen=model=>screenTrials.map(trial=>model.run(trial));
+    const baseRuns=screen(bot);
+    const baseProxy=ladderScore(bot,baseRuns,slackOf(bot,baseRuns,original.peak));
+    const baseScreenPeak=winningMeanPeak(baseRuns);
     const desired=difficulty==='harder'?1:difficulty==='easier'?-1:0;
-    const inspect=(boxes,guide)=>{
+    const candidates=[];
+    const inspect=(boxes,guide,repacked=false,splits=0)=>{
       const boxPositions=changedBoxSlots(source.boxes,boxes);
       if(boxPositions<minBoxChanges)return;
       const doc={...source,boxes},key=signature(doc);
       if(tried.has(key))return;
       tried.add(key);
-      const model=bot.withOrders(boxes);
-      const runs=['visible','chain'].map(policy=>model.run({policy,seed:41}));
-      let clear=verify(doc,guide??original.clear.path);
-      for(const run of runs){
-        if(!run.won||clear&&run.peak>=clear.peak)continue;
-        clear=verify(doc,run.path)??clear;
-      }
-      const samplePeak=runs.reduce((sum,run)=>sum+run.peak,0)/runs.length;
-      const progress=Math.max(...runs.map(run=>run.picked))/source.items.length;
-      const peak=clear?.peak??samplePeak,difference=peak-originalPeak;
-      const rank=desired?desired*difference+.2*desired*samplePeak:-Math.abs(difference);
-      const blocksLowPeak=desired===1&&!model.canCloseWithin(model.initial,originalPeak);
-      candidates.push({doc,bot:model,clear,boxPositions,rank:rank+1.2*progress+Number(!!clear)+3*Number(blocksLowPeak)});
+      const model=bot.withOrders(boxes),runs=screen(model);
+      let clear=verify(doc,guide??original.path);
+      for(const run of runs)if(run.won&&(!clear||run.peak<clear.peak))clear=verify(doc,run.path)??clear;
+      const predicted=baseline.score+ladderScore(model,runs,slackOf(model,runs,clear?.peak))-baseProxy;
+      const screenPeak=winningMeanPeak(runs);
+      const peakMove=screenPeak===null||baseScreenPeak===null?0:screenPeak-baseScreenPeak;
+      const peakMiss=desired?Math.max(0,-desired*peakMove):Math.max(0,Math.abs(peakMove)-meanPeakSame);
+      // A plain reorder wins a near tie against a re-split queue, and that against extra 3-item boxes.
+      const entry={doc,bot:model,clear,boxPositions,repacked,predicted,
+        rank:Math.abs(predicted-goal.prefer)+8*peakMiss+(clear?0:12)+(repacked?2:0)+4*splits};
+      candidates.push(entry);
+      return entry;
     };
-    if(desired<=0&&source.boxes.length>5){
-      for(const weight of [0,.5,1])inspect(queueFromRoute(source.boxes,bot.groups,original.clear.path,weight));
+    // At most 15% more boxes than the original, so the level does not fill up with 3-item boxes.
+    const boxLimit=source.boxes.length+Math.max(1,Math.floor(source.boxes.length*.15));
+    if(difficulty!=='harder'&&source.boxes.length>5){
+      for(const weight of [0,.5,1])inspect(queueFromRoute(source.boxes,bot.groups,original.path,weight));
       for(const bias of [.2,1.3]){
-        const adapted=adaptQueue(source,masks,source.boxes,board.cache,random,bias,original.clear.path);
+        const adapted=adaptQueue(source,masks,source.boxes,board.cache,random,bias,original.path);
         if(adapted)inspect(adapted.doc.boxes,adapted.path);
       }
     }
+    // Easier: also cut the boxes again (3 items or more each) to follow routes that are easy to play.
+    if(difficulty==='easier'){
+      const maxBox=Math.max(3,...source.boxes.map(box=>box.count));
+      const routes=[original.path,...(sourceSample.runs??[]).filter(run=>run.won).slice(0,3).map(run=>run.path)];
+      const walk=board.copy(),below=walk.items.map(()=>[]);
+      for(const [i] of walk.items.entries())for(const {j} of walk.coverData(i).covers)below[j].push(i);
+      for(let variant=0;variant<3;variant++){
+        try{routes.push(TidyGenerator.takeOrder(walk,below,maxBox,random,variant));}catch{}
+      }
+      // [boxCost, sizeWeight]: every cut leans toward the original box sizes, mildly or strongly.
+      const variants=[[0,4],[12,4],[0,12],[12,12]];
+      for(const path of routes)for(const [boxCost,sizeWeight] of variants)for(const anchor of [null,0,.5]){
+        if(stopped())return {cancelled:true};
+        const boxes=resplitQueue(source.boxes,bot.groups,path,{maxBox,boxLimit,boxCost,sizeWeight,capacity:fullLimit,anchor});
+        if(boxes)inspect(boxes,path,true);
+      }
+      await TidySolvable.yieldToBrowser();
+    }
+    const proposals=queueProposals(source.boxes,minBoxChanges,boxSwaps,budget.layouts*4,random);
+    const screenDeadline=performance.now()+Math.max(0,deadline-performance.now())*.3;
     let yieldAt=performance.now()+24;
-    const proposalDeadline=performance.now()+Math.max(0,deadline-performance.now())*.45;
     for(const [i,boxes] of proposals.entries()){
       if(stopped())return {cancelled:true};
-      if(performance.now()>=proposalDeadline&&i>=5)break;
+      if(performance.now()>=screenDeadline&&i>=5)break;
       if(performance.now()>=yieldAt){
         report('queue',i+1,proposals.length);
-        await nextFrame();
+        await TidySolvable.yieldToBrowser();
         yieldAt=performance.now()+24;
       }
       inspect(boxes);
     }
-    const total=Math.min(candidates.length,budget.finalists*5+5);
-    let nearest=null,bestDistance=Infinity;
-    const sourceLimits=new Map();
-    candidates.sort((a,b)=>b.rank-a.rank);
+    candidates.sort((a,b)=>a.rank-b.rank);
+    // Easier and still short of the goal: split one or two boxes of 6+ items into a 3-item box
+    // and the rest. The small box goes in at or ahead of the old box's place, so it fills and
+    // frees its slot early.
+    const reaches=entry=>goalGap(entry.predicted,goal)===0&&entry.clear;
+    if(difficulty==='easier'&&!candidates.slice(0,3).some(reaches)){
+      const splitOnce=(boxes,backs)=>{
+        const result=[];
+        if(boxes.length>=boxLimit)return result;
+        for(const [i,box] of boxes.entries()){
+          if(box.count<6)continue;
+          for(const back of backs){
+            const next=[...boxes];
+            next.splice(i,1,{...box,count:box.count-3});
+            next.splice(Math.max(0,i-back),0,{...box,count:3});
+            result.push(next);
+          }
+        }
+        return result;
+      };
+      const splitDeadline=performance.now()+budget.time*.08,singles=[];
+      const bases=[source.boxes,...candidates.slice(0,3).map(entry=>entry.doc.boxes)];
+      for(const base of bases)for(const boxes of splitOnce(base,[0,2,5,10])){
+        if(stopped())return {cancelled:true};
+        if(performance.now()>=splitDeadline)break;
+        const entry=inspect(boxes,null,true,1);
+        if(entry)singles.push(entry);
+      }
+      await TidySolvable.yieldToBrowser();
+      for(const single of singles.sort((a,b)=>a.rank-b.rank).slice(0,3)){
+        for(const boxes of splitOnce(single.doc.boxes,[0,5])){
+          if(stopped())return {cancelled:true};
+          if(performance.now()>=splitDeadline+budget.time*.04)break;
+          inspect(boxes,null,true,2);
+        }
+      }
+      candidates.sort((a,b)=>a.rank-b.rank);
+    }
+
+    // 2. Score the closest queues with the full ladder, after a verified winning route.
+    let holdoutBase=null,nearest=null,nearestGap=Infinity,nearestModel=null,shaky=0,measuredCount=0;
+    const holdoutScore=async(model,runsBest,until)=>{
+      const runs=await playTrials(model,holdoutTrials,until,stopped);
+      return runs&&{score:ladderScore(model,runs,runsBest===null?1.2:runsBest/model.capacity),
+        peak:winningMeanPeak(runs),wins:runs.filter(run=>run.won).length};
+    };
+    // Score the original and the candidate on the holdout seeds; null when time ran out.
+    const holdoutCheck=async(model,measured,until)=>{
+      holdoutBase??=await holdoutScore(bot,baseline.bestPeak,until);
+      const held=holdoutBase&&await holdoutScore(model,measured.bestPeak,until);
+      if(!held)return null;
+      // The mean tray peak must not move against the requested direction on these seeds either.
+      // A mean over a handful of wins is mostly noise, so the check needs 5 wins on each side
+      // and only rejects a clear move the wrong way.
+      const enough=Math.min(held.wins,holdoutBase.wins)>=5;
+      const peakMove=enough?held.peak-holdoutBase.peak:0;
+      return {before:Math.round(10*holdoutBase.score)/10,after:Math.round(10*held.score)/10,moved:held.score-holdoutBase.score,
+        peakOk:desired?desired*peakMove>=-.3:Math.abs(peakMove)<=meanPeakSame+.3};
+    };
+    const total=Math.min(candidates.length,budget.finalists*8+8);
     for(const [i,entry] of candidates.slice(0,total).entries()){
       if(stopped())return {cancelled:true};
       if(performance.now()>=deadline)break;
       report('route',i+1,total);
-      await nextFrame();
-      let clear=entry.clear;
+      await TidySolvable.yieldToBrowser();
       const candidateBoard=new Playtest(entry.doc,masks);
       candidateBoard.cache=board.cache;
       const sample=sampleRoutes(candidateBoard,entry.bot);
-      const preferred=sample.selected;
-      if(betterProof(preferred?.proof,clear))clear={path:preferred.route.path,...preferred.proof};
-      const targetLimit=difficulty==='easier'?originalPeak-1:originalPeak;
-      const lower=clear?.peak<=targetLimit?{clear}:await within(entry,targetLimit);
-      if(lower.clear)clear=lower.clear;
-      if(!clear)clear=targetLimit===fullLimit?null:(await within(entry,fullLimit)).clear;
-      if(!clear&&i<budget.finalists)clear=await seek(entry);
+      let clear=entry.clear;
+      if(betterProof(sample.selected?.proof,clear))clear={path:sample.selected.route.path,...sample.selected.proof};
+      if(!clear){
+        const probe=await probeWinningRoute(candidateBoard,entry.bot,fullLimit,Infinity,
+          Math.min(deadline,performance.now()+budget.time*.04),()=>!stopped(),budget.width*900);
+        if(probe.selected)clear={path:probe.selected.route.path,...probe.selected.proof};
+      }
+      if(!clear&&i<budget.finalists*2){
+        const found=await runSearch(entry.bot.searchRoute({width:budget.width,fanOut:budget.fanOut}),
+          Math.min(deadline,performance.now()+budget.time*.12));
+        clear=verify(entry.doc,found?.path);
+      }
       if(!clear)continue;
-
       const checked=await refineWinningRoute(candidateBoard,entry.bot,{route:{path:clear.path},proof:clear},()=>!stopped());
+      if(stopped())return {cancelled:true};
       clear={path:checked.selected.route.path,...checked.selected.proof};
-      let confirmed=false;
-      if(desired===1)confirmed=clear.peak>originalPeak&&!!lower.exhausted;
-      else if(desired===-1&&clear.peak<originalPeak){
-        if(original.minimum)confirmed=true;
-        else{
-          if(!sourceLimits.has(clear.peak))sourceLimits.set(clear.peak,(await within(original,clear.peak)).exhausted);
-          confirmed=sourceLimits.get(clear.peak);
-        }
-      }else if(desired===0&&clear.peak===originalPeak){
-        confirmed=true;
+      const until=deadline+budget.time*.15;
+      const panels=[];
+      for(const trials of ladderPanels){
+        const runs=await playTrials(entry.bot,trials,until,stopped);
+        if(!runs)break;
+        panels.push(runs);
       }
       if(stopped())return {cancelled:true};
-      const measured=measureDifficulty(sample,clear);
+      if(panels.length<ladderPanels.length)break;
+      measuredCount++;
+      const measured=measureDifficulty({bot:entry.bot,ladder:panels},clear);
       const delta=Math.round((measured.score-baseline.score)*10)/10;
-      const comparison={baseline,measured,delta,queuePeaks:{before:originalPeak,after:clear.peak}};
-      const peakDelta=clear.peak-originalPeak;
-      const pressureDelta=measured.meanPeak-baseline.meanPeak;
-      const pressureError=desired?Math.max(0,-desired*pressureDelta):Math.max(0,Math.abs(pressureDelta)-.5);
-      const distance=difficultyDistance(difficulty,comparison)+pressureError+
-        (desired?5*Math.max(0,1-desired*peakDelta):5*Math.abs(peakDelta))+Number(!confirmed)*5;
-      if(distance>=bestDistance)continue;
-      Offline.validate(entry.doc,true);
-      Offline.attachProof(entry.doc,clear.path);
-      nearest={doc:entry.doc,boxPositions:entry.boxPositions,peak:clear.peak,difficulty:comparison};
-      if(distance===0)return nearest;
-      bestDistance=distance;
+      const comparison={baseline,measured,delta,queuePeaks:{before:original.peak,after:clear.peak}};
+      const peakShort=meanPeakShortfall(difficulty,baseline,measured,entry.bot.capacity);
+      const gap=goalGap(measured.score,goal)+Math.max(0,...measured.panels.map(value=>goalGap(value,goal)-4))/2+10*peakShort;
+      const result={doc:entry.doc,boxPositions:entry.boxPositions,repacked:entry.repacked,peak:clear.peak,difficulty:comparison};
+      if(gap===0){
+        // 3. Accept only if the change also holds on seeds the search did not rank on.
+        const held=await holdoutCheck(entry.bot,measured,until);
+        if(stopped())return {cancelled:true};
+        if(held){
+          comparison.holdout={before:held.before,after:held.after};
+          const holds=held.peakOk&&goalGap(held.after,goal)<=3&&(!desired||desired*held.moved>=Math.min(3,Math.abs(delta)/2));
+          if(holds){
+            Offline.validate(entry.doc,true);
+            Offline.attachProof(entry.doc,clear.path);
+            return {...result,search:{screened:candidates.length,measured:measuredCount}};
+          }
+          shaky++;
+        }
+      }
+      const rankGap=gap+(gap===0?.5:0);
+      if(rankGap<nearestGap){
+        Offline.validate(entry.doc,true);
+        Offline.attachProof(entry.doc,clear.path);
+        nearest=result;nearestGap=rankGap;nearestModel=entry.bot;
+      }
     }
     if(stopped())return {cancelled:true};
-    if(nearest){
-      const {queuePeaks,delta}=nearest.difficulty;
-      return {fallback:nearest,reason:`Chưa xác nhận được mức độ khó đã chọn. Bản gần nhất có đường thắng ở đỉnh khay ${queuePeaks.before} → ${queuePeaks.after}/5, điểm khó theo bot ${delta>0?'+':''}${delta}.`};
+    // The neighbouring tier was out of reach. A large change that holds on the holdout seeds still counts.
+    const peakMet=entry=>!meanPeakShortfall(difficulty,baseline,entry.difficulty.measured);
+    if(nearest&&desired&&!nearest.difficulty.holdout&&desired*nearest.difficulty.delta>=fallbackStep&&peakMet(nearest)){
+      const held=await holdoutCheck(nearestModel,nearest.difficulty.measured,performance.now()+budget.time*.15);
+      if(stopped())return {cancelled:true};
+      if(held){
+        nearest.difficulty.holdout={before:held.before,after:held.after};
+        if(held.peakOk&&desired*held.moved>=fallbackStep/2)return {...nearest,search:{screened:candidates.length,measured:measuredCount,partial:true}};
+      }
     }
-    return {reason:'Chưa tìm được thứ tự hộp khác có đường thắng trong thời gian đã chọn.'};
+    const target=goal.within?`${goalRange(goal)} điểm`:`bậc ${goal.tier.label} (${goalRange(goal)} điểm)`;
+    if(nearest){
+      const {measured}=nearest.difficulty;
+      const tier=difficultyTier(measured.score)?.label;
+      const note=shaky?' Có bản đạt mục tiêu nhưng không giữ được khi thử bot với lượt ngẫu nhiên khác.':'';
+      const peak=` · đỉnh khay trung bình khi thắng ${baseline.meanPeak??'—'} → ${measured.meanPeak??'—'}/5${desired&&!peakMet(nearest)?` (cần ${desired>0?'tăng':'giảm'})`:''}`;
+      return {fallback:nearest,reason:`Chưa đưa được màn về ${target} chỉ bằng ${difficulty==='easier'?'đổi thứ tự và chia lại hộp':'đổi thứ tự hộp'}. Bản gần nhất đã kiểm đường thắng: điểm khó ${baseline.score} → ${measured.score}/100 (${tier})${peak}.${note} Thử chế độ tìm lâu hơn hoặc mức xáo trộn khác.`};
+    }
+    return {reason:`Chưa tìm được thứ tự hộp khác có đường thắng trong thời gian đã chọn (đã xét ${candidates.length} thứ tự).`};
   }
 
   async function make(source, masks, {
@@ -1215,5 +1544,5 @@ const TidyVariant = (() => {
       zones.every(zone=>inZone(next,zone)===anchors.get(item.uid).includes(zone));
   }
 
-  return {make,signature,repairGuard,reducedBoxQueues,repairBoxQueue,scorePlaytest,difficultyVersion};
+  return {make,signature,repairGuard,reducedBoxQueues,repairBoxQueue,scorePlaytest,difficultyVersion,difficultyTier,difficultyTiers};
 })();

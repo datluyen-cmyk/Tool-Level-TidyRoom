@@ -253,7 +253,8 @@ const TidyBot = (() => {
       return choices[Math.floor(random()*choices.length)];
     }
 
-    run({policy = 'branch', seed = 1, state = this.initial} = {}) {
+    // mistake: chance per turn of a random legal tap, to model less careful players.
+    run({policy = 'branch', seed = 1, state = this.initial, mistake = 0} = {}) {
       const random = randomGenerator(seed);
       const path = [];
       let tight = 0, trayLoad = 0, holding = 0, crowded = 0;
@@ -261,7 +262,10 @@ const TidyBot = (() => {
       for(let legal=this.choices(state);legal;legal=this.choices(state)){
         let uid;
         if(policy==='casual')uid=this.casualMove(state,legal,random);
-        else{
+        else if(mistake&&random()<mistake){
+          const options=[...this.members(legal)];
+          uid=options[Math.floor(random()*options.length)];
+        }else{
           const moves=this.rank(state,random,false,policy!=='visible');
           const risky=state.tray.length>=this.capacity-2||!(state.free&this.wanted(state));
           uid=policy==='branch'&&risky&&moves.length>1?this.branchMove(state,moves):moves[0].uid;

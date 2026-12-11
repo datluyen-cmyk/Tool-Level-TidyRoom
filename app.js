@@ -14,7 +14,8 @@ function activeArtSource(){
   if(variantPreview?.result.coverage)return variantPreview.coverageArtOverride??(variantPreview.boardMode==='original'?'original':'new');
   return previewArtChoice;
 }
-const assetURL=(key,mode=activeArtSource())=>Offline.artURL(key,mode)+(artRevision?`?art=${artRevision}`:'');
+const revisionURL=url=>url+(artRevision?`?art=${artRevision}`:'');
+const assetURL=(key,mode=activeArtSource())=>revisionURL(Offline.artURL(key,mode));
 const say=s=>{$('notice').textContent=s};
 const canvasDropMessage='Thả món đồ trong vùng canvas.';
 const coveragePreference='tidy-collider-rule';
@@ -74,13 +75,19 @@ try{setEditorTheme(localStorage.getItem(themePreference)==='dark');}catch{}
 
 function getImage(key,mode){
   const url=assetURL(key,mode);
-  if(!images.has(url)){const img=new Image();img.onload=schedule;setArtImage(img,key,url);images.set(url,img)}
+  if(!images.has(url)){const img=new Image();img.onload=schedule;setArtImage(img,key,mode);images.set(url,img)}
   return images.get(url);
 }
-function setArtImage(img,key,url=assetURL(key)){
-  const original=assetURL(key,'original');
-  img.onerror=url===original?null:()=>{img.onerror=null;img.src=original;};
-  img.src=url;
+function setArtImage(img,key,mode=activeArtSource()){
+  const urls=Offline.artURLs(key,mode).map(revisionURL);
+  const liveURL=liveArt?.imageURL(key,mode);
+  if(liveURL)urls.unshift(liveURL);
+  function next(){
+    const url=urls.shift();
+    img.onerror=urls.length?next:null;
+    img.src=url;
+  }
+  next();
 }
 function thumb(key,alt=''){const i=create('img');i.alt=alt;i.loading='lazy';setArtImage(i,key);return i}
 function catalogMask(key){
@@ -115,11 +122,11 @@ async function loadArtMask(key,mode){
   pending.set(key,load);
   return load;
 }
-async function scanLiveArt(docs,mode,force=false){
+async function scanLiveArt(docs,mode,force=false,includeCatalog=false){
   while(liveArtJob)await liveArtJob.catch(()=>{});
   const source=liveArt;
   if(!source)return null;
-  const job=source.scan(docs,mode,force);
+  const job=source.scan(docs,mode,force,includeCatalog?customArt:[]);
   liveArtJob=job;
   try{
     const result=await job;
@@ -148,6 +155,7 @@ async function connectLiveArt(){
     ...(savedArtDirectory&&{startIn:savedArtDirectory})});
   const root=await TidyLiveArt.open(directory);
   savedArtDirectory=root;
+  liveArt?.dispose();
   liveArt=TidyLiveArt.create(root);
   artMasks.original=new Map();artMasks.new=new Map();
   liveArtPermissionLost=false;
@@ -205,7 +213,7 @@ async function scanCustomArt(){
       const other=found.length-candidates.length;
       say(other
         ?`Không có ${kind==='Items'?'vật phẩm':'ảnh nền'} mới. Có ${other} ảnh ${kind==='Items'?'nền':'vật phẩm'} mới, mở tab ${kind==='Items'?'Ảnh nền':'Chưa dùng'} để thêm.`
-        :'Không có ảnh mới nào trong thư mục Art. Chép ảnh vào Art/…/RoomSortOffline/Items (hoặc Rooms) rồi quét lại.');
+        :'Không có ảnh mới nào trong thư mục Art. Chép ảnh vào Art/…/RoomSortOffline/Items (hoặc Rooms) rồi quét lại. Nếu vừa thay ảnh cùng tên, bấm Nạp lại ảnh.');
       return;
     }
     openNewArtDialog(kind,candidates);
@@ -309,7 +317,7 @@ async function watchLiveArt(){
   if(!canRefresh()||liveArtJob)return;
   const target=level,pack=batch,mode=previewArtChoice;
   try{
-    const result=await scanLiveArt(liveArtDocs(),mode);
+    const result=await scanLiveArt(liveArtDocs(),mode,false,true);
     if(!canRefresh()||level!==target||batch!==pack||previewArtChoice!==mode)return;
     if(!applyLiveArt(result,mode))return;
     render();drawPalette();
@@ -699,13 +707,44 @@ function renderLevelProgress(index){
     name.querySelector('.level-progress-unsaved').hidden=$('batchLevel').options[position]?.dataset.unsaved!=='true';
     score.textContent=hasCurrentDifficulty(result)?difficultyScoreLabel(result.score):
       state==='solved'||state==='unsolved'?'Chờ chấm':'—';
-    peak.textContent=Number.isFinite(result?.peak)?`${result.peak}/5`:'—';
+    const mean=hasCurrentDifficulty(result)&&Number.isFinite(result.meanPeak)?` · TB ${result.meanPeak.toLocaleString('vi-VN')}`:'';
+    peak.textContent=Number.isFinite(result?.peak)?`${result.peak}/5${mean}`:'—';
+    peak.title=mean?'Đỉnh khay của đường giải · TB: đỉnh khay trung bình của các lượt bot thắng':'';
     status.dataset.state=state;
     status.textContent=state==='solved'?'Có đường giải':batchRouteLabels[state]??'Chờ kiểm tra';
   }
   if(index===undefined)[...rows].forEach(update);
   else if(rows[index])update(rows[index],index);
   renderQueueRepairControls();
+}
+
+// File name with the tier as suffix: "Level_12 Hard.json". Easy and Normal get no suffix.
+const tierSuffix=/(?:[ _-]+(?:super[ _-]?hard|hard|normal|easy))+$/i;
+function suggestedLevelFile(fileName,tier){
+  const match=fileName.match(/^(.*?)((?:\.json)?(?:\.gz)?)$/i);
+  const stem=match[1].replace(tierSuffix,'');
+  const suffix=tier?.key==='hard'||tier?.key==='super-hard'?` ${tier.name}`:'';
+  return stem+suffix+(match[2]||'.json');
+}
+function exportDifficultyTable(){
+  if(!batch?.levels.length)return;
+  const scan=currentBatchScan();
+  const cell=value=>{const text=String(value??'');return /[",\n;]/.test(text)?`"${text.replaceAll('"','""')}"`:text;};
+  const lines=[['STT','File','Tên level','Điểm','Bậc','Bậc (EN)','Tên file đề xuất','Khay đỉnh','Khay đỉnh TB (lượt thắng)','Bot thắng','Trạng thái']];
+  let missing=0;
+  for(const [index,doc] of batch.levels.entries()){
+    const result=scan?.results.get(index),scored=hasCurrentDifficulty(result);
+    const tier=scored?TidyVariant.difficultyTier(result.score):null;
+    const file=batchFileTargets[index]?.overwrite?.file?.path?.split('/').at(-1)??'';
+    if(!scored)missing++;
+    lines.push([index+1,file,doc.name,scored?result.score:'',tier?.label??'',tier?.name??'',
+      file&&tier?suggestedLevelFile(file,tier):'',Number.isFinite(result?.peak)?`${result.peak}/5`:'',scored&&Number.isFinite(result.meanPeak)?result.meanPeak:'',
+      scored&&result.trials?`${result.won}/${result.trials}`:'',
+      result?.state==='solved'?'Có đường giải':batchRouteLabels[result?.state]??'Chờ kiểm tra']);
+  }
+  const csv='﻿'+lines.map(row=>row.map(cell).join(',')).join('\r\n');
+  downloadBlob(`${batch.key||'levels'}-do-kho.csv`,new Blob([csv],{type:'text/csv;charset=utf-8'}));
+  say(missing?`Đã xuất bảng độ khó. Còn ${missing} màn chưa chấm xong, cột điểm để trống.`:'Đã xuất bảng độ khó.');
 }
 
 function unsolvedQueuePositions(scan){
@@ -963,11 +1002,13 @@ function describeVariant(source,result){
       result.boxPositions&&`${share(result.boxPositions,source.boxes.length)} hộp đổi lượt mở`,
   ].filter(Boolean).join(' · ');
 }
-function describeDifficulty({baseline,measured,queuePeaks,routePeaks=queuePeaks}){
+function describeDifficulty({baseline,measured,queuePeaks,routePeaks=queuePeaks,holdout}){
   const proof=routePeaks?` · Đỉnh khay đường thắng đã kiểm ${routePeaks.before} → ${routePeaks.after}/5`:'';
   const waits=baseline.winningWaits!=null&&measured.winningWaits!=null?
     ` · Lượt vào khay ${baseline.winningWaits} → ${measured.winningWaits}`:'';
-  return `Điểm khó theo bot ${baseline.score} → ${measured.score}/100 · Bot thắng ${baseline.won}/${baseline.trials} → ${measured.won}/${measured.trials} · Đỉnh khay trung bình ${baseline.meanPeak} → ${measured.meanPeak}/5${proof}${waits}.`;
+  const tier=score=>TidyVariant.difficultyTier(score)?.label;
+  const check=holdout?` · Thử lại với lượt bot khác ${holdout.before} → ${holdout.after}`:'';
+  return `Điểm khó theo bot ${baseline.score} (${tier(baseline.score)}) → ${measured.score}/100 (${tier(measured.score)})${check} · Bot thắng ${baseline.won}/${baseline.trials} → ${measured.won}/${measured.trials} · Đỉnh khay trung bình khi thắng ${baseline.meanPeak??'—'} → ${measured.meanPeak??'—'}/5${proof}${waits}.`;
 }
 function showVariantBoard(doc){
   editingPlaytest=null;
@@ -2742,11 +2783,11 @@ function batchCacheSlot(index){
 }
 function difficultyFields(difficulty){
   if(!difficulty)return {};
-  const {score,meanTray,meanHoldingRun,meanCrowdedRun}=difficulty;
-  return {score,scoreVersion:TidyVariant.difficultyVersion,meanTray,meanHoldingRun,meanCrowdedRun};
+  const {score,trials,won,bestPeak,meanPeak,meanTray,meanHoldingRun,meanCrowdedRun}=difficulty;
+  return {score,scoreVersion:TidyVariant.difficultyVersion,trials,won,bestPeak,meanPeak,meanTray,meanHoldingRun,meanCrowdedRun};
 }
 function hasCurrentDifficulty(result){
-  return Number.isFinite(result?.score)&&result.scoreVersion===TidyVariant.difficultyVersion;
+  return Number.isFinite(result?.score)&&result.scoreVersion===TidyVariant.difficultyVersion&&result.meanPeak!==undefined;
 }
 function restoreBatchCheck(scan,index){
   const doc=scan.pack.levels[index];
@@ -3050,10 +3091,13 @@ function reportBotStall(result,board,context,key){
 }
 
 const winningRouteMessage=({peak})=>`Có đường giải · Khay cao nhất ${peak}/5`;
-const difficultyScoreLabel=score=>`${score.toLocaleString('vi-VN',{maximumFractionDigits:1})}/100`;
+const difficultyScoreLabel=score=>{
+  const tier=TidyVariant.difficultyTier(score);
+  return `${score.toLocaleString('vi-VN',{maximumFractionDigits:1})}/100${tier?` · ${tier.label}`:''}`;
+};
 const withDifficulty=(message,score)=>Number.isFinite(score)?`${message} · Độ khó ${difficultyScoreLabel(score)}`:message;
-function trayPressureLabel({meanTray,meanHoldingRun,meanCrowdedRun}){
-  return `32 lượt bot · Khay trung bình ${meanTray.toLocaleString('vi-VN')} ô/lượt · Khay có đồ liên tục ${meanHoldingRun} lượt, từ 3 ô trở lên ${meanCrowdedRun} lượt (trung bình đoạn dài nhất).`;
+function trayPressureLabel({trials,meanTray,meanHoldingRun,meanCrowdedRun}){
+  return `${trials??56} lượt bot · Khay trung bình ${meanTray.toLocaleString('vi-VN')} ô/lượt · Khay có đồ liên tục ${meanHoldingRun} lượt, từ 3 ô trở lên ${meanCrowdedRun} lượt (trung bình đoạn dài nhất).`;
 }
 function batchSolveFeedback(){
   const scan=!editingPlaytest&&!variantPreview&&!legacyHitActive&&currentBatchScan();
@@ -3870,9 +3914,9 @@ function renderCoverageSolutions(review){
   addSummary('Đỉnh khay',selected.map(proof=>proof&&`${proof.peak}/5`));
   addSummary('Lượt vào khay',selected.map(proof=>proof?.waits));
   addSummary('Lượt lấy đồ',selected.map(proof=>proof?.points.length));
-  addSummary('Điểm khó theo bot',columns.map(({difficulty})=>difficulty&&`${difficulty.score}/100`));
+  addSummary('Điểm khó theo bot',columns.map(({difficulty})=>difficulty&&difficultyScoreLabel(difficulty.score)));
   addSummary('Bot thắng',columns.map(({difficulty})=>difficulty&&`${difficulty.won}/${difficulty.trials}`));
-  addSummary('Đỉnh khay trung bình của bot',columns.map(({difficulty})=>difficulty&&`${difficulty.meanPeak}/5`));
+  addSummary('Đỉnh khay trung bình khi bot thắng',columns.map(({difficulty})=>difficulty&&(difficulty.meanPeak==null?'—':`${difficulty.meanPeak}/5`)));
   addSummary('Ô chờ trung bình mỗi lượt',columns.map(({difficulty})=>difficulty?.meanTray.toLocaleString('vi-VN')));
   addSummary('Đoạn dài nhất giữ từ 3 ô chờ, trung bình',columns.map(({difficulty})=>difficulty&&`${difficulty.meanCrowdedRun} lượt`));
   addSummary('Luật đồ bị che',columns.map(column=>column.collider));
@@ -4501,12 +4545,13 @@ function bind(){
         catch(error){if(error.name!=='AbortError')artWarning=liveArtReadError(error);}
       }
       if(liveArt&&!liveArtPermissionLost){
-        const result=await scanLiveArt(liveArtDocs(),source,reload);
+        const result=await scanLiveArt(liveArtDocs(),source,reload,true);
         applyLiveArt(result,source,reload);
         if(reload)notice=result?.alphaChanged?'Viền sprite đã đổi. Đang chấm lại các màn dùng sprite đó.':
           'Đã đọc PNG trong thư mục Art. Tool đang theo dõi thay đổi của sprite.';
       }else if(reload){
         await Offline.reloadPreviewMasks();
+        liveArt?.dispose();
         liveArt=null;
         artMasks.original=new Map();artMasks.new=new Map();
         applyLiveArt(null,source,true);
@@ -4822,6 +4867,7 @@ function bind(){
   $('openLevelProgress').onclick=openLevelProgress;
   $('repairLevelQueues').onclick=repairUnsolvedQueues;
   $('stopQueueRepair').onclick=stopQueueRepair;
+  $('exportDifficulty').onclick=exportDifficultyTable;
   $('levelProgressDialog').addEventListener('cancel',event=>{
     if(queueRepairJob){event.preventDefault();stopQueueRepair();}
   });
@@ -5327,5 +5373,6 @@ async function initialize(){
   window.addEventListener('hashchange',openLinkedGddPack);
   await openLinkedGddPack();
   await catalogReady;
+  if(customArt.length)void watchLiveArt();
 }
 initialize().catch(e=>say(`Không mở được tool: ${e.message}`));

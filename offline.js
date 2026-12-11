@@ -165,14 +165,19 @@ const Offline = (() => {
         if (mode === 'new') folder = 'New';
       }
     }
-    const custom=items.get(path) ?? rooms.get(path);
-    if(custom?.sources){
-      const useNew=custom.sources.includes('New') && (mode==='new'||!custom.sources.includes('Original'));
-      folder=useNew?'New':'Original';
-    }
+    if(isCustomArt(path))folder=mode==='new'?'New':'Original';
     const parts = local.split('/');
     if (parts[0] === 'Art') parts.splice(1, 0, folder);
     return './' + parts.map(encodeURIComponent).join('/');
+  }
+
+  function isCustomArt(path){
+    return (items.get(path) ?? rooms.get(path))?.family==='custom';
+  }
+
+  function artURLs(path,mode){
+    const fallback=isCustomArt(path)&&mode==='original'?'new':'original';
+    return [...new Set([artURL(path,mode),artURL(path,fallback)])];
   }
 
   function unityItemPath(row) {
@@ -684,5 +689,5 @@ const Offline = (() => {
     previewArt.forEach(add);
     return names;
   }
-  return {catalog,sources,artURL,addLocalArt,knownArtNames,previewPath,shape,loadPreviewMasks,reloadPreviewMasks,previewShape,previewUnityShape,previewAlignment,contentKey,coverageMaskKey,validate,library,importFiles,importFolder,isLevelFolderFile,serializeFolderLevel,unity,unityAssetPaths,compact,compactPack,formatJson,proofRoute,attachProof};
+  return {catalog,sources,artURL,artURLs,isCustomArt,addLocalArt,knownArtNames,previewPath,shape,loadPreviewMasks,reloadPreviewMasks,previewShape,previewUnityShape,previewAlignment,contentKey,coverageMaskKey,validate,library,importFiles,importFolder,isLevelFolderFile,serializeFolderLevel,unity,unityAssetPaths,compact,compactPack,formatJson,proofRoute,attachProof};
 })();

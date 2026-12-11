@@ -87,12 +87,22 @@ const TidyLiveArt=(()=>{
   function create(root){
     const modes={new:new Map(),original:new Map()};
     const mask=(asset,mode)=>modes[mode].get(Offline.artURL(asset,mode))?.mask;
-    const scan=async(docs,mode,force=false)=>{
+    function imageURL(asset,mode){
+      const record=modes[mode].get(Offline.artURL(asset,mode));
+      if(record?.file)return record.imageURL??=URL.createObjectURL(record.file);
+    }
+    function dispose(){
+      for(const records of Object.values(modes))for(const record of records.values()){
+        if(record.imageURL)URL.revokeObjectURL(record.imageURL);
+      }
+    }
+    const scan=async(docs,mode,force=false,customArt=[])=>{
       const targets=new Map();
       for(const doc of docs){
         targets.set(Offline.artURL(doc.background.asset,mode),{asset:doc.background.asset});
         for(const {asset} of doc.items)targets.set(Offline.artURL(asset,mode),{asset,png:true});
       }
+      for(const row of customArt)targets.set(Offline.artURL(row.path,mode),{asset:row.path,png:row.group!==undefined});
       const entries=[...targets.entries()],previous=modes[mode],next=new Map();
       const read=fileReader(root);
       let filesChanged=false,alphaChanged=false,index=0;
@@ -100,12 +110,11 @@ const TidyLiveArt=(()=>{
         while(index<entries.length){
           const [url,{asset,png}]=entries[index++];
           const old=previous.get(url);
-          const originalUrl=Offline.artURL(asset,'original');
-          let actualUrl=url;
-          let file=await read(fromUrl(url));
-          if(!file&&url!==originalUrl){
-            actualUrl=originalUrl;
-            file=await read(fromUrl(originalUrl));
+          const custom=Offline.isCustomArt(asset);
+          let file,actualUrl;
+          for(const candidate of Offline.artURLs(asset,mode)){
+            file=await read(fromUrl(candidate));
+            if(file){actualUrl=candidate;break;}
           }
           const stamp=file?[actualUrl,file.size,file.lastModified].join(':'):'missing';
           if(!force&&old?.stamp===stamp){
@@ -113,17 +122,21 @@ const TidyLiveArt=(()=>{
             continue;
           }
           const currentMask=png&&file?await decodePng(file,asset,mode):null;
-          if(old&&old.stamp!==stamp)filesChanged=true;
+          if((old||custom&&file)&&old?.stamp!==stamp)filesChanged=true;
           if(old?.mask?.unityKey!==currentMask?.unityKey)alphaChanged=true;
-          next.set(url,{stamp,mask:currentMask});
+          next.set(url,{stamp,mask:currentMask,file:custom?file:null});
         }
       }));
       return {filesChanged,alphaChanged,apply:()=>{
         // Keep file fingerprints for recently opened packs and both art choices.
-        for(const [url,record] of next)previous.set(url,record);
+        for(const [url,record] of next){
+          const old=previous.get(url);
+          if(old!==record&&old?.imageURL)URL.revokeObjectURL(old.imageURL);
+          previous.set(url,record);
+        }
       }};
     };
-    return {root,mask,scan};
+    return {root,mask,imageURL,dispose,scan};
   }
 
   const imageFile=/\.(png|jpe?g|webp)$/i;
